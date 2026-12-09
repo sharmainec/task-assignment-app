@@ -1,9 +1,16 @@
 import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
-import type { Task } from "../../src/api/types";
+import type { Developer, Task } from "../../src/api/types";
 
 export const frontend = { id: 1, name: "Frontend" };
 export const backend = { id: 2, name: "Backend" };
+
+export const developers: Developer[] = [
+  { id: 1, name: "Alice", skills: [frontend] },
+  { id: 2, name: "Bob", skills: [backend] },
+  { id: 3, name: "Carol", skills: [backend, frontend] },
+  { id: 4, name: "Dave", skills: [backend] },
+];
 
 export function task(overrides: Partial<Task> & Pick<Task, "id" | "title">): Task {
   return {
@@ -16,4 +23,7 @@ export function task(overrides: Partial<Task> & Pick<Task, "id" | "title">): Tas
   };
 }
 
-export const server = setupServer(http.get("/api/tasks", () => HttpResponse.json([])));
+export const server = setupServer(
+  http.get("/api/tasks", () => HttpResponse.json([])),
+  http.get("/api/developers", () => HttpResponse.json(developers)),
+);

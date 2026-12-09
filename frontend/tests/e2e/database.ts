@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 
@@ -45,6 +45,21 @@ export async function recreateDatabase(): Promise<void> {
   await withClient(adminUrl().toString(), (client) => client.query(`CREATE DATABASE ${DATABASE_NAME}`));
 }
 
-export async function resetTasks(): Promise<void> {
-  await withClient(e2eDatabaseUrl(), (client) => client.query("TRUNCATE tasks RESTART IDENTITY CASCADE"));
+export async function resetData(): Promise<void> {
+  const seed = readFileSync(`${BACKEND_DIR}/migrations/002_seed_developers_and_skills.sql`, "utf8");
+  await withClient(e2eDatabaseUrl(), async (client) => {
+    await client.query("TRUNCATE tasks RESTART IDENTITY CASCADE");
+    await client.query(seed);
+  });
+}
+
+export async function removeSkill(developer: string, skill: string): Promise<void> {
+  await withClient(e2eDatabaseUrl(), (client) =>
+    client.query(
+      `DELETE FROM developer_skills
+       WHERE developer_id = (SELECT id FROM developers WHERE name = $1)
+         AND skill_id = (SELECT id FROM skills WHERE name = $2)`,
+      [developer, skill],
+    ),
+  );
 }

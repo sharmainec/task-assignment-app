@@ -27,10 +27,19 @@ function isErrorBody(body: unknown): body is ErrorBody {
   );
 }
 
-export async function request<T>(path: string): Promise<T> {
+type RequestOptions = { method: "POST" | "PATCH"; body: unknown };
+
+export async function request<T>(path: string, options?: RequestOptions): Promise<T> {
+  const init: RequestInit = options
+    ? {
+        method: options.method,
+        headers: { Accept: "application/json", "Content-Type": "application/json" },
+        body: JSON.stringify(options.body),
+      }
+    : { headers: { Accept: "application/json" } };
   let response: Response;
   try {
-    response = await fetch(path, { headers: { Accept: "application/json" } });
+    response = await fetch(path, init);
   } catch {
     throw new ApiError(0, "NETWORK_ERROR", UNREACHABLE_MESSAGE);
   }

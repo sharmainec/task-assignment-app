@@ -1,6 +1,6 @@
-import { QueryClient, useQuery } from "@tanstack/react-query";
-import { request } from "./client";
-import type { Task } from "./types";
+import { QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ApiError, request } from "./client";
+import type { Developer, Task, TaskChange } from "./types";
 
 export function createQueryClient(): QueryClient {
   return new QueryClient({
@@ -13,4 +13,28 @@ export function createQueryClient(): QueryClient {
 
 export function useTasks() {
   return useQuery({ queryKey: ["tasks"], queryFn: () => request<Task[]>("/api/tasks") });
+}
+
+export function useDevelopers() {
+  return useQuery({ queryKey: ["developers"], queryFn: () => request<Developer[]>("/api/developers") });
+}
+
+const DEVELOPER_ERRORS = new Set(["SKILL_MISMATCH", "UNKNOWN_DEVELOPER"]);
+
+export function useUpdateTask() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, change }: { id: number; change: TaskChange }) =>
+      request<Task>(`/api/tasks/${id}`, { method: "PATCH", body: change }),
+    onSuccess: async (saved) => {
+      await queryClient.cancelQueries({ queryKey: ["tasks"] });
+      queryClient.setQueryData<Task[]>(["tasks"], (tasks) => tasks?.map((task) => (task.id === saved.id ? saved : task)));
+    },
+    onError: (error) => {
+      if (error instanceof ApiError && DEVELOPER_ERRORS.has(error.code)) {
+        void queryClient.invalidateQueries({ queryKey: ["developers"] });
+      }
+      void queryClient.invalidateQueries({ queryKey: ["tasks"] });
+    },
+  });
 }

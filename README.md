@@ -2,7 +2,7 @@
 
 A task assignment app built for the take-home test. Developers have skills, tasks require skills, and a task can only be assigned to a developer who has every skill it requires.
 
-The app is built one part at a time. Part 1, the PostgreSQL database, is complete. Part 2, the API, is complete: every endpoint the brief asks for works, and Docker Compose runs the API and the database together. Part 3, the React frontend, is in progress: the task list shows every task with its skills, status and assignee, and changing tasks and creating them follow.
+The app is built one part at a time. Part 1, the PostgreSQL database, is complete. Part 2, the API, is complete: every endpoint the brief asks for works, and Docker Compose runs the API and the database together. Part 3, the React frontend, is in progress: the task list shows every task with its skills, and its status and assignee can be changed from the list. Creating tasks follows.
 
 ## Contents
 
@@ -155,8 +155,8 @@ frontend/
   src/main.tsx              entry point: mounts the app inside the router
   src/App.tsx               the routes: / (task list), /tasks/new (create task), and a not found page
   src/api/                  client.ts (fetch and error handling), queries.ts (TanStack Query hooks), types.ts
-  src/ui/                   AppLayout, and small display parts: status badge, skill chips, loading, empty and error states
-  src/tasks/                the task pages
+  src/ui/                   AppLayout, and small display parts: skill chips, loading, empty and error states
+  src/tasks/                the task pages; TaskRow.tsx (the status and assignee dropdowns); eligibility.ts (who may be assigned)
   src/styles/               tokens.css (colours, spacing, type) and global.css
   tests/unit/               tests for code without React, such as the API client
   tests/component/          Vitest and Testing Library tests that use the app as a user does, with MSW faking the API
@@ -504,9 +504,12 @@ The frontend's tests live in `frontend/tests`. Unit and component tests run with
 | File | Covers |
 | --- | --- |
 | `unit/client.test.ts` | The API client: a successful reply, the API's error body, a proxy's 502, an HTML error page, an unexpected JSON body, and a request that gets no reply |
+| `unit/eligibility.test.ts` | Who may be assigned: only developers with every required skill, everyone for a task without skills, skills matched by id, and the current assignee always kept |
 | `component/App.test.tsx` | Each route, the navigation links and which one is current, the not found page, and the skip link |
 | `component/TaskListPage.test.tsx` | Each task's title, skills, status and assignee in API order, the task count, and the loading, empty and error states, including Try again and an unreachable server |
+| `component/TaskUpdates.test.tsx` | The assignee options per task, the exact `PATCH` body for a status change, an assignment and an unassignment, the dropdowns while a save runs, each refusal message, the reloads after a refusal, and a failed developer list |
 | `e2e/task-list.spec.ts` | Tasks stored in PostgreSQL appear in the list and survive a reload, the empty state, no serious accessibility violations on desktop and on a phone, and the card layout at 320 and 375 pixels wide |
+| `e2e/task-updates.spec.ts` | Changes saved through the dropdowns survive a reload, only qualified developers are offered, a skill removed in SQL after the page loaded leads to a refusal and an updated list, and a keyboard-only status change keeps focus |
 
 ## Design decisions
 
@@ -536,6 +539,8 @@ The frontend's tests live in `frontend/tests`. Unit and component tests run with
 - **The API image is built in two stages.** The first installs every dependency and compiles TypeScript. The second installs production dependencies only, copies the compiled JavaScript and the migrations, and runs as the unprivileged `node` user.
 - **The frontend calls the API on its own address.** Every request goes to a relative `/api` path. The Vite dev server forwards those paths to the backend, so the API needs no CORS headers and no backend address is built into the frontend's files.
 - **TanStack Query holds the data from the API, and no other store does.** Everything the pages share comes from the API, so a cache of API replies is the only shared state. Form fields stay in the component that shows them.
+- **The list offers only qualified developers, and the API still decides.** The frontend compares skill ids to build each task's assignee options. The current assignee always stays in the list, so the dropdown never shows a value it does not contain. A developer can lose a skill after the page loads. The API then refuses with `SKILL_MISMATCH`, the row says which skills are missing, and the page reloads the tasks and the developers.
+- **A change is shown as saved only after the API accepts it.** While a save runs, the dropdown shows the new value and ignores further changes, and a screen reader hears "Saving". The dropdown is marked `aria-disabled` rather than `disabled`, because a disabled element loses keyboard focus. When the API accepts the change, the row shows the task the API returned. When it refuses, the dropdown returns to the saved value and the reason appears under it.
 - **An unreachable server has one message.** Through the dev server or nginx, a stopped API answers with a 502 and an empty or HTML body, not a network failure. The client treats any reply that is not the API's JSON error format, and any request that gets no reply, as "Can't reach the server".
 - **The end-to-end tests never share a server or a database with development.** They use their own ports and their own database, and Playwright refuses to reuse a server already running, so they cannot write into `taskapp`.
 - **Plain CSS with CSS Modules and design tokens.** Each component has a `.module.css` file whose class names Vite makes unique, and `tokens.css` holds the colours, spacing, type sizes and focus ring as CSS custom properties. Vite supports this with no extra package, and the app is small enough that a CSS framework would add more than it saves.

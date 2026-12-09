@@ -1,10 +1,9 @@
 import { Link } from "react-router";
 import { ApiError } from "../api/client";
-import { useTasks } from "../api/queries";
+import { useDevelopers, useTasks } from "../api/queries";
 import type { Task } from "../api/types";
 import { EmptyState, ErrorState, LoadingState } from "../ui/PageState";
-import { SkillChips } from "../ui/SkillChips";
-import { StatusBadge } from "../ui/StatusBadge";
+import { TaskRow } from "./TaskRow";
 import styles from "./TaskListPage.module.css";
 
 export function TaskListPage() {
@@ -40,36 +39,34 @@ export function TaskListPage() {
 }
 
 function TaskTable({ tasks }: { tasks: Task[] }) {
+  const developers = useDevelopers();
   return (
-    <div className={styles.card}>
-      <table className={styles.table} role="table" aria-labelledby="tasks-heading">
-        <thead className={styles.head}>
-          <tr role="row">
-            <th role="columnheader" scope="col">Title</th>
-            <th role="columnheader" scope="col">Skills</th>
-            <th role="columnheader" scope="col">Status</th>
-            <th role="columnheader" scope="col">Assignee</th>
-          </tr>
-        </thead>
-        <tbody>
-          {tasks.map((task) => (
-            <tr key={task.id} role="row" className={styles.row}>
-              <td role="cell" className={styles.title}>
-                {task.title}
-              </td>
-              <td role="cell" data-label="Skills">
-                <SkillChips skills={task.skills} />
-              </td>
-              <td role="cell" data-label="Status">
-                <StatusBadge status={task.status} />
-              </td>
-              <td role="cell" data-label="Assignee">
-                {task.assignee ? task.assignee.name : <span className={styles.muted}>Unassigned</span>}
-              </td>
+    <>
+      {developers.isError && (
+        <div role="alert" className={styles.notice}>
+          <p>Couldn't load developers, so assignees can't be changed right now.</p>
+          <button type="button" className={styles.noticeButton} onClick={() => void developers.refetch()}>
+            Try again
+          </button>
+        </div>
+      )}
+      <div className={styles.card}>
+        <table className={styles.table} role="table" aria-labelledby="tasks-heading">
+          <thead className={styles.head}>
+            <tr role="row">
+              <th role="columnheader" scope="col">Title</th>
+              <th role="columnheader" scope="col">Skills</th>
+              <th role="columnheader" scope="col">Status</th>
+              <th role="columnheader" scope="col">Assignee</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+          </thead>
+          <tbody>
+            {tasks.map((task) => (
+              <TaskRow key={task.id} task={task} developers={developers.data} />
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </>
   );
 }

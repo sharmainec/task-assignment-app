@@ -1,21 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
-import { resetTasks } from "./database.ts";
-
-type Named = { id: number; name: string };
-
-async function idsByName(request: APIRequestContext, path: string): Promise<Map<string, number>> {
-  const response = await request.get(path);
-  expect(response.ok()).toBe(true);
-  const items = (await response.json()) as Named[];
-  return new Map(items.map((item) => [item.name, item.id]));
-}
-
-async function createTask(request: APIRequestContext, title: string, skillIds: number[]): Promise<number> {
-  const response = await request.post("/api/tasks", { data: { title, skillIds } });
-  expect(response.status()).toBe(201);
-  return ((await response.json()) as { id: number }).id;
-}
+import { expect, test, type APIRequestContext } from "@playwright/test";
+import { resetData } from "./database.ts";
+import { createTask, idsByName, row } from "./helpers.ts";
 
 const titles = {
   homepage:
@@ -42,12 +28,8 @@ async function seedWireframeTasks(request: APIRequestContext): Promise<void> {
   expect(assigned.status()).toBe(200);
 }
 
-function row(page: Page, title: string) {
-  return page.getByRole("row").filter({ has: page.getByRole("cell", { name: title, exact: true }) });
-}
-
 test.beforeEach(async () => {
-  await resetTasks();
+  await resetData();
 });
 
 test("shows the empty state when the database has no tasks", async ({ page }) => {
@@ -65,18 +47,18 @@ test("lists the tasks stored in the database with their skills, status and assig
   await expect(page.getByText("3 tasks")).toBeVisible();
   const homepage = row(page, titles.homepage);
   await expect(homepage.getByRole("listitem")).toHaveText(["Frontend"]);
-  await expect(homepage.getByText("In Progress")).toBeVisible();
-  await expect(homepage.getByText("Alice")).toBeVisible();
+  await expect(homepage.getByRole("combobox", { name: "Status" })).toHaveValue("In Progress");
+  await expect(homepage.getByRole("combobox", { name: "Assignee" }).locator("option:checked")).toHaveText("Alice");
 
   const audit = row(page, titles.audit);
   await expect(audit.getByRole("listitem")).toHaveText(["Backend"]);
-  await expect(audit.getByText("To-do")).toBeVisible();
-  await expect(audit.getByText("Unassigned")).toBeVisible();
+  await expect(audit.getByRole("combobox", { name: "Status" })).toHaveValue("To-do");
+  await expect(audit.getByRole("combobox", { name: "Assignee" })).toHaveValue("");
 
   await expect(row(page, titles.profile).getByRole("listitem")).toHaveText(["Backend", "Frontend"]);
 
   await page.reload();
-  await expect(row(page, titles.homepage).getByText("Alice")).toBeVisible();
+  await expect(row(page, titles.homepage).getByRole("combobox", { name: "Assignee" }).locator("option:checked")).toHaveText("Alice");
 });
 
 for (const viewport of [

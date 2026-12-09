@@ -48,16 +48,16 @@ describe("task list page", () => {
 
     const first = within(rowFor(wireframeTasks[0]!.title));
     expect(first.getByRole("listitem")).toHaveTextContent("Frontend");
-    expect(first.getByText("To-do")).toBeInTheDocument();
-    expect(first.getByText("Alice")).toBeInTheDocument();
+    expect(first.getByRole("combobox", { name: "Status" })).toHaveDisplayValue("To-do");
+    expect(first.getByRole("combobox", { name: "Assignee" })).toHaveDisplayValue("Alice");
 
     const second = within(rowFor(wireframeTasks[1]!.title));
-    expect(second.getByText("In Progress")).toBeInTheDocument();
-    expect(second.getByText("Unassigned")).toBeInTheDocument();
+    expect(second.getByRole("combobox", { name: "Status" })).toHaveDisplayValue("In Progress");
+    expect(second.getByRole("combobox", { name: "Assignee" })).toHaveDisplayValue("Unassigned");
 
     const third = within(rowFor(wireframeTasks[2]!.title));
     expect(third.getAllByRole("listitem").map((item) => item.textContent)).toEqual(["Backend", "Frontend"]);
-    expect(third.getByText("Done")).toBeInTheDocument();
+    expect(third.getByRole("combobox", { name: "Status" })).toHaveDisplayValue("Done");
 
     expect(within(rowFor("Write the release notes")).getByText("No skills")).toBeInTheDocument();
     expect(screen.getByText("4 tasks")).toBeInTheDocument();
