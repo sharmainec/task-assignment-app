@@ -324,4 +324,64 @@ describe("committed transactions", () => {
     await second.query("ROLLBACK");
     expect(await assigneeOf(task)).toBe("Alice");
   });
+
+  describe("isolation levels other than READ COMMITTED", () => {
+    type Change = (client: pg.Client, task: number) => Promise<pg.QueryResult>;
+    const assignAlice: Change = (client, task) => assign(client, task, "Alice");
+    const removeAlicesFrontend: Change = (client) => removeSkill(client, "Alice", "Frontend");
+    const requireBackend: Change = (client, task) => requireSkill(client, task, "Backend");
+
+    const races: [string, Change, Change][] = [
+      ["a skill removal committed before an assignment", removeAlicesFrontend, assignAlice],
+      ["an assignment committed before a skill removal", assignAlice, removeAlicesFrontend],
+      ["a new requirement committed before an assignment", requireBackend, assignAlice],
+      ["an assignment committed before a new requirement", assignAlice, requireBackend],
+    ];
+    const cases = ["REPEATABLE READ", "SERIALIZABLE"].flatMap((level) =>
+      races.map(([race, committed, late]) => ({ level, race, committed, late })),
+    );
+
+    async function brokenAssignments(): Promise<number> {
+      const { rows } = await db.query<{ count: number }>(
+        `SELECT count(*)::int AS count
+         FROM tasks t
+         JOIN task_skills ts ON ts.task_id = t.id
+         WHERE NOT EXISTS (
+           SELECT 1 FROM developer_skills ds WHERE ds.developer_id = t.assignee_id AND ds.skill_id = ts.skill_id
+         )
+         AND t.assignee_id IS NOT NULL`,
+      );
+      return rows[0]!.count;
+    }
+
+    it.each(cases)("rejects $level after $race", async ({ level, committed, late }) => {
+      const task = await createTask(db, "Homepage", { skills: ["Frontend"] });
+
+      await first.query(`BEGIN ISOLATION LEVEL ${level}`);
+      await first.query("SELECT count(*) FROM tasks, task_skills, developer_skills");
+      await committed(second, task);
+      const outcome = await settle(late(first, task).then(() => first.query("COMMIT")));
+      await first.query("ROLLBACK");
+
+      expect(outcome, "expected the late change to be rejected").toBeInstanceOf(pg.DatabaseError);
+      expect(outcome).toMatchObject({ code: "0A000", constraint: RULE, table: "tasks" });
+      expect(await brokenAssignments()).toBe(0);
+    });
+
+    it("still commits a REPEATABLE READ transaction that only reads tasks or changes a status", async () => {
+      const task = await createTask(db, "Homepage", { skills: ["Frontend"], assignee: "Alice" });
+
+      await first.query("BEGIN ISOLATION LEVEL REPEATABLE READ");
+      await first.query("SELECT * FROM tasks WHERE id = $1", [task]);
+      await first.query("COMMIT");
+
+      await first.query("BEGIN ISOLATION LEVEL REPEATABLE READ");
+      await first.query("UPDATE tasks SET status = 'Done' WHERE id = $1", [task]);
+      await first.query("COMMIT");
+
+      const { rows } = await db.query("SELECT status FROM tasks WHERE id = $1", [task]);
+      expect(rows[0]).toEqual({ status: "Done" });
+      expect(await assigneeOf(task)).toBe("Alice");
+    });
+  });
 });

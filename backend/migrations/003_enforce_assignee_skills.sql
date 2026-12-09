@@ -1,3 +1,20 @@
+CREATE FUNCTION raise_unless_read_committed()
+RETURNS VOID
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  isolation TEXT := current_setting('transaction_isolation');
+BEGIN
+  IF isolation <> 'read committed' THEN
+    RAISE EXCEPTION 'The assignee skill rule requires READ COMMITTED, but this transaction is %', upper(isolation)
+      USING ERRCODE = 'feature_not_supported',
+            CONSTRAINT = 'task_assignee_has_required_skills',
+            TABLE = 'tasks',
+            HINT = 'Run this transaction at READ COMMITTED isolation.';
+  END IF;
+END;
+$$;
+
 CREATE FUNCTION raise_if_assignee_lacks_skills(p_task_id INTEGER, p_developer_id INTEGER)
 RETURNS VOID
 LANGUAGE plpgsql
@@ -35,6 +52,7 @@ AS $$
 DECLARE
   assignee INTEGER;
 BEGIN
+  PERFORM raise_unless_read_committed();
   SELECT assignee_id INTO assignee FROM tasks WHERE id = p_task_id FOR UPDATE;
   IF assignee IS NULL THEN
     RETURN;
@@ -71,6 +89,7 @@ AS $$
 DECLARE
   assigned_task_id INTEGER;
 BEGIN
+  PERFORM raise_unless_read_committed();
   PERFORM 1 FROM developers WHERE id = OLD.developer_id FOR UPDATE;
   IF NOT FOUND THEN
     RETURN NULL;
