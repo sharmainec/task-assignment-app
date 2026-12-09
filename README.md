@@ -37,7 +37,7 @@ You need Docker with Docker Compose, and Node.js 22.12 or later.
    npm run migrate
    ```
 
-   The first run prints `Applied 001_create_core_schema.sql, 002_seed_developers_and_skills.sql, 003_enforce_assignee_skills.sql`. A second run prints `Database is up to date`.
+   The first run prints `Applied 001_create_core_schema.sql, 002_seed_developers_and_skills.sql, 003_enforce_assignee_skills.sql, 004_lock_rows_without_blocking_foreign_keys.sql`. A second run prints `Database is up to date`.
 
 5. Run the tests.
 
@@ -137,7 +137,7 @@ The seed links rows by name, never by id, and uses `ON CONFLICT DO NOTHING`. Run
 
 ## The skill rule
 
-The brief says a task can only be assigned to a developer who has the skills it requires. The database enforces this rule in migration `003_enforce_assignee_skills.sql`. The assignee must have every skill that the task requires. A task that requires Frontend and Backend can go to Carol only. A task that requires no skills can go to anyone.
+The brief says a task can only be assigned to a developer who has the skills it requires. The database enforces this rule in migration `003_enforce_assignee_skills.sql`, with the row locks changed in `004_lock_rows_without_blocking_foreign_keys.sql`. The assignee must have every skill that the task requires. A task that requires Frontend and Backend can go to Carol only. A task that requires no skills can go to anyone.
 
 ### Why the database enforces it
 
@@ -173,12 +173,14 @@ The detail lists the missing skills sorted by name and separated by commas, for 
 
 Two transactions that are each valid alone can break the rule together. Suppose one transaction removes Alice's Frontend skill while another assigns her a Frontend task. Neither transaction sees the other's uncommitted change, so without locks both checks pass and both commit.
 
-Each check locks rows with `SELECT ... FOR UPDATE` before it reads:
+Each check locks rows with `SELECT ... FOR NO KEY UPDATE` before it reads:
 
 - A check that starts from a task locks the task row, then the assignee's developer row.
 - A check that starts from a developer's skills locks the developer row.
 
 Two checks for the same developer therefore run one after the other. The second check waits for the first transaction to finish, then sees its changes. The task lock matters as well. Without it, a transaction that adds a required skill to a task can commit while another transaction assigns that task to a developer without the skill. The tests in `backend/tests/assignee-skills.test.ts` reproduce both races with two database connections, and they fail when the locks are removed.
+
+The lock is `FOR NO KEY UPDATE`, not `FOR UPDATE`. Assigning a task, or adding a skill to a task, makes PostgreSQL check the foreign key, and that check takes a `FOR KEY SHARE` lock on the developer or task row. `FOR UPDATE` conflicts with `FOR KEY SHARE`, so in `003` two transactions that assigned different tasks to Alice at the same time each waited at commit for the other's key lock, and PostgreSQL ended one with a deadlock error (`40P01`). The same happened when two transactions added skills to the same task. `FOR NO KEY UPDATE` still conflicts with itself, so the checks still run one at a time, but it does not conflict with `FOR KEY SHARE`. Migration `004` makes this change, because `003` was already on `main`. Two tests cover these cases and fail with `40P01` on `003` alone.
 
 ### Why the rule requires READ COMMITTED
 
