@@ -2,7 +2,7 @@
 
 A task assignment app built for the take-home test. Developers have skills, tasks require skills, and a task can only be assigned to a developer who has every skill it requires.
 
-The app is built one part at a time. Part 1, the PostgreSQL database, is complete. Part 2, the API, is in progress: the endpoints that read skills and developers work today, and the task endpoints follow. The React frontend (Part 3) comes next.
+The app is built one part at a time. Part 1, the PostgreSQL database, is complete. Part 2, the API, is in progress: tasks can be created and read, skills and developers can be read, and assigning tasks and changing their status follow. The React frontend (Part 3) comes next.
 
 ## Run the database, API and tests
 
@@ -73,6 +73,8 @@ backend/
   src/types.ts              the shapes the API returns
   src/skills/               routes.ts (HTTP) and queries.ts (SQL) for skills
   src/developers/           routes.ts (HTTP) and queries.ts (SQL) for developers
+  src/tasks/                routes.ts, queries.ts, and schemas.ts (the request bodies tasks accept)
+  src/db/transaction.ts     runs a function in a READ COMMITTED transaction
   src/db/pool.ts            creates the connection pool
   tests/                    Vitest tests that run against PostgreSQL
 frontend/                   empty until Part 3, the React app
@@ -224,17 +226,62 @@ To change the schema, add a new file named like `004_describe_the_change.sql`. N
 
 ## API
 
-The API serves JSON under `/api` on port 3000. The task endpoints are added later in Part 2.
+The API serves JSON under `/api` on port 3000. The endpoint that assigns a task and changes its status is added later in Part 2.
 
 | Method and path | Returns |
 | --- | --- |
+| `POST /api/tasks` | Creates a task and returns it |
+| `GET /api/tasks` | Every task, oldest first |
+| `GET /api/tasks/:id` | One task with all its properties |
 | `GET /api/skills` | Every skill |
 | `GET /api/skills/:id` | One skill and the developers who have it |
 | `GET /api/developers` | Every developer and their skills |
 | `GET /api/developers/:id` | One developer, their skills, and the tasks assigned to them |
 | `GET /api/health` | Whether the API can reach the database |
 
-Lists are sorted by name. An `:id` must be a whole number from 1 to 2147483647, the range of the database's `SERIAL` ids. Any other value, such as `0`, `abc`, `1.5` or `01`, returns `VALIDATION_ERROR`.
+Skills and developers are sorted by name. An `:id` must be a whole number from 1 to 2147483647, the range of the database's `SERIAL` ids. Any other value, such as `0`, `abc`, `1.5` or `01`, returns `VALIDATION_ERROR`.
+
+### Tasks
+
+A task has this shape:
+
+```json
+{
+  "id": 7,
+  "title": "As a logged-in user, I want to update my profile",
+  "status": "To-do",
+  "skills": [{ "id": 2, "name": "Backend" }, { "id": 1, "name": "Frontend" }],
+  "assignee": null,
+  "createdAt": "2026-12-10T02:00:00.000Z",
+  "updatedAt": "2026-12-10T02:00:00.000Z"
+}
+```
+
+`status` is `To-do`, `In Progress` or `Done`. `assignee` is `null` or `{ "id", "name" }`. `skills` is sorted by name. Times are UTC in ISO 8601.
+
+```http
+POST /api/tasks
+Content-Type: application/json
+
+{ "title": "As a logged-in user, I want to update my profile", "skillIds": [1, 2] }
+
+201 Created
+Location: /api/tasks/7
+(the task, as above)
+```
+
+The body accepts two fields:
+
+- `title` (required): spaces at either end are removed. The rest must be 1 to 500 characters, must contain something other than spaces, and must not contain a NUL character.
+- `skillIds` (optional): the ids of the skills the task requires. Leaving it out is the same as `[]`. A repeated id is stored once.
+
+Any other field, including `assigneeId` and `status`, is rejected: a new task always starts as an unassigned To-do task. If a skill id does not exist, nothing is created and the response is:
+
+```json
+{ "error": { "code": "UNKNOWN_SKILL", "message": "Skill 99 does not exist", "details": { "skillIds": [99] } } }
+```
+
+`GET /api/tasks/:id` returns one task in the same shape, and `GET /api/tasks` returns a list of them.
 
 ### Skills
 
@@ -303,9 +350,10 @@ Clients should branch on `code`, which is stable. `message` is for people and ca
 | Code | HTTP status | When |
 | --- | --- | --- |
 | `VALIDATION_ERROR` | 400 | The request body is not valid JSON, or a value in the request is not valid. `details.issues` lists each problem with its `path` and `message` |
-| `NOT_FOUND` | 404 | No route matches the method and path, or the skill or developer in the path does not exist |
+| `NOT_FOUND` | 404 | No route matches the method and path, or the task, skill or developer in the path does not exist |
 | `PAYLOAD_TOO_LARGE` | 413 | The request body is larger than 100 KB |
 | `UNSUPPORTED_MEDIA_TYPE` | 415 | The body is not UTF-8, or uses a `Content-Encoding` the server cannot decode |
+| `UNKNOWN_SKILL` | 422 | A skill id in the body does not exist. `details.skillIds` lists the missing ids |
 | `INTERNAL_ERROR` | 500 | Anything unexpected. The server logs the cause; the response never includes it |
 
 ### Health check
@@ -325,6 +373,7 @@ The tests use Vitest and run against a real PostgreSQL server, not a mock. Each 
 | `config.test.ts` | Reading `DATABASE_URL` and `PORT`, and the startup error when they are missing or invalid |
 | `api/app.test.ts` | The health check, a failed query returning `INTERNAL_ERROR` without its cause, and the error response for an unknown route and for each kind of unreadable request body |
 | `api/skills.test.ts` | Listing skills, one skill with its developers, a missing skill, and each kind of invalid id |
+| `api/tasks-create-read.test.ts` | Creating a task, each kind of invalid body, unknown skills, rollback, connection reuse after failures, and reading one task or all tasks |
 | `api/developers.test.ts` | Listing developers with their skills, one developer with their tasks, a missing developer, and an invalid id |
 
 The API tests call the Express app in memory with Supertest. The app uses a connection pool for the test file's own database.
@@ -347,6 +396,9 @@ The tests read `DATABASE_URL` from `backend/.env`, connect to the `postgres` dat
 - **Strict TypeScript.** All backend code and tests are TypeScript (`.ts`). `tsconfig.json` turns on `strict` and adds stricter checks: `noUncheckedIndexedAccess` (an array or record lookup may be `undefined`), `exactOptionalPropertyTypes` (an optional property cannot be set to `undefined` by accident), `noImplicitReturns`, `noImplicitOverride`, `noFallthroughCasesInSwitch`, `noUnusedLocals`, `noUnusedParameters`, and `verbatimModuleSyntax` (type-only imports must say so). `npm run typecheck` checks the source and the tests, and `npm run build` compiles `src` only.
 - **Each resource has a `routes.ts` and a `queries.ts`.** `routes.ts` parses the request, calls a query and sends the response. `queries.ts` holds the SQL. There is no service layer between them, because a service would only pass calls through. A task service arrives in Part 5, when creating a task first asks the LLM for its skills.
 - **Related rows come back as JSON from PostgreSQL.** Each list query nests a developer's skills, or a skill's developers, with `json_agg` in a subquery, so one request is one query, not one query per row. A developer or skill with nothing related gets `[]`.
+- **Every write runs in one transaction at `READ COMMITTED`.** `withTransaction` opens the transaction with the isolation level named explicitly, so a different default on the server cannot turn off the skill rule's checks. Creating a task inserts the task and its skills together, so a failure leaves nothing behind. The connection always goes back to the pool, and a connection whose rollback fails is closed instead of reused.
+- **Unknown skills are found in the same statement that links them.** The insert into `task_skills` selects only skills that exist and returns their ids, so the API can name every missing id without a separate query. The foreign key still guarantees that no link to a missing skill is stored.
+- **The API checks the title before the database does.** Zod rejects a blank or too-long title with a message about the field, and the database check stays as the final guard. Zod treats more characters as spaces than PostgreSQL does, never fewer: PostgreSQL counts U+0085 (next line) as a space and JavaScript's `trim` does not, so the title rule names it explicitly. A title PostgreSQL would reject can therefore never reach it.
 - **The app receives its connection pool.** `createApp(pool)` does not create a pool itself, so each test file gives the app a pool for its own throwaway database, and only `server.ts` reads the real configuration.
 - **The configuration is checked at startup.** A missing `DATABASE_URL` or an invalid `PORT` stops the server with a message naming the variable, instead of failing on the first request.
 - **The API sets `updated_at`, not the database.** The API in Part 2 will set `updated_at` on every update. Until then, no code changes `updated_at` after the insert.

@@ -11,3 +11,13 @@ export type AssignedTask = { id: number; title: string; status: TaskStatus };
 export type DeveloperDetail = Developer & { tasks: AssignedTask[] };
 
 export type SkillDetail = Skill & { developers: DeveloperRef[] };
+
+export type Task = {
+  id: number;
+  title: string;
+  status: TaskStatus;
+  skills: Skill[];
+  assignee: DeveloperRef | null;
+  createdAt: Date;
+  updatedAt: Date;
+};

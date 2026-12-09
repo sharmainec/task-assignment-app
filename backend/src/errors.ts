@@ -1,7 +1,13 @@
 import type { ErrorRequestHandler, RequestHandler } from "express";
 import { z } from "zod";
 
-export type ErrorCode = "VALIDATION_ERROR" | "NOT_FOUND" | "PAYLOAD_TOO_LARGE" | "UNSUPPORTED_MEDIA_TYPE" | "INTERNAL_ERROR";
+export type ErrorCode =
+  | "VALIDATION_ERROR"
+  | "NOT_FOUND"
+  | "PAYLOAD_TOO_LARGE"
+  | "UNSUPPORTED_MEDIA_TYPE"
+  | "UNKNOWN_SKILL"
+  | "INTERNAL_ERROR";
 
 export class ApiError extends Error {
   constructor(

@@ -3,6 +3,7 @@ import type pg from "pg";
 import { developersRouter } from "./developers/routes.js";
 import { errorHandler, notFound } from "./errors.js";
 import { skillsRouter } from "./skills/routes.js";
+import { tasksRouter } from "./tasks/routes.js";
 
 export function createApp(pool: pg.Pool): Express {
   const app = express();
@@ -21,6 +22,7 @@ export function createApp(pool: pg.Pool): Express {
 
   app.use("/api/skills", skillsRouter(pool));
   app.use("/api/developers", developersRouter(pool));
+  app.use("/api/tasks", tasksRouter(pool));
 
   app.use(notFound);
   app.use(errorHandler);
