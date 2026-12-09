@@ -109,11 +109,9 @@ export function TaskRow({ task, developers }: Props) {
             </p>
           )}
         </div>
-        {saving && (
-          <span role="status" className="visually-hidden">
-            Saving
-          </span>
-        )}
+        <span role="status" className="visually-hidden">
+          {saving ? "Saving" : ""}
+        </span>
       </td>
     </tr>
   );

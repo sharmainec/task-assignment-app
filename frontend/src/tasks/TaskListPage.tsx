@@ -28,7 +28,7 @@ export function TaskListPage() {
         )}
       </div>
       {created !== undefined && (
-        <p role="status" className={styles.success}>
+        <p className={styles.success}>
           Task created: {created}
         </p>
       )}

@@ -79,9 +79,9 @@ describe("task list page", () => {
     );
     renderApp("/");
 
-    expect(screen.getByRole("status")).toHaveTextContent("Loading tasks");
+    expect(screen.getByText("Loading tasks").closest('[role="status"]')).toBeInTheDocument();
     expect(await screen.findByRole("table", { name: "Tasks" })).toBeInTheDocument();
-    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(screen.queryByText("Loading tasks")).not.toBeInTheDocument();
   });
 
   it("shows an empty state with a link to create a task when there are no tasks", async () => {

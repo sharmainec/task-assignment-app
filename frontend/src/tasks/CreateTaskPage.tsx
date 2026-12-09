@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router";
 import { ApiError } from "../api/client";
 import { useCreateTask, useSkills } from "../api/queries";
+import { useAnnounce } from "../ui/announce";
 import { TaskFields } from "./TaskFields";
 import { toCreateBody, validateDraft, type DraftErrors, type TaskDraft } from "./taskDraft";
 import styles from "./CreateTaskPage.module.css";
@@ -34,6 +35,7 @@ function problemFrom(error: Error): Problem {
 
 export function CreateTaskPage() {
   const navigate = useNavigate();
+  const announce = useAnnounce();
   const skills = useSkills();
   const create = useCreateTask();
   const [draft, setDraft] = useState<TaskDraft>({ title: "", skillIds: [] });
@@ -70,8 +72,10 @@ export function CreateTaskPage() {
     }
     submitting.current = true;
     setProblem({ fields: {} });
+    announce("");
     create.mutate(toCreateBody(draft), {
       onSuccess: (task) => {
+        announce(`Task created: ${task.title}`);
         void navigate("/", { state: { created: task.title } });
       },
       onError: (error) => {

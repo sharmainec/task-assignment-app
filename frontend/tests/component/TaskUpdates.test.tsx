@@ -121,13 +121,15 @@ describe("updating a task from the list", () => {
     renderApp("/");
     const { status, assignee, row } = await selects("Build the homepage");
     await waitFor(() => expect(optionNames(assignee)).toContain("Alice"));
+    const announcer = row.getByRole("status");
+    expect(announcer).toBeEmptyDOMElement();
 
     await user.selectOptions(status, "In Progress");
 
     expect(status).toHaveDisplayValue("In Progress");
     expect(status).toHaveAttribute("aria-disabled", "true");
     expect(assignee).toHaveAttribute("aria-disabled", "true");
-    expect(row.getByRole("status")).toHaveTextContent("Saving");
+    expect(announcer).toHaveTextContent("Saving");
     expect(status).toHaveFocus();
 
     await user.selectOptions(status, "Done");
@@ -138,6 +140,7 @@ describe("updating a task from the list", () => {
     await waitFor(() => expect(status).toHaveAttribute("aria-disabled", "false"));
     expect(recorded.patches).toEqual([{ status: "In Progress" }]);
     expect(status).toHaveDisplayValue("In Progress");
+    expect(announcer).toBeEmptyDOMElement();
     expect(assignee).toHaveDisplayValue("Unassigned");
     expect(assignee).toHaveFocus();
   });

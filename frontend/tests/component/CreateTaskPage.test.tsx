@@ -57,11 +57,14 @@ describe("create task page", () => {
 
     await user.type(title, "  Build the homepage  ");
     await user.click(screen.getByRole("checkbox", { name: "Frontend" }));
+    const regionsBeforeSave = screen.getAllByRole("status");
     await user.click(save);
 
     expect(await screen.findByRole("heading", { level: 1, name: "Tasks" })).toBeInTheDocument();
     expect(recorded.posts).toEqual([{ title: "Build the homepage", skillIds: [1] }]);
-    expect(screen.getByText("Task created: Build the homepage")).toHaveAttribute("role", "status");
+    expect(screen.getByText("Task created: Build the homepage", { ignore: '[role="status"]' })).toBeVisible();
+    const announcer = screen.getByText("Task created: Build the homepage", { selector: '[role="status"]' });
+    expect(regionsBeforeSave).toContain(announcer);
     expect(await screen.findByRole("cell", { name: "Build the homepage" })).toBeInTheDocument();
   });
 
@@ -79,13 +82,13 @@ describe("create task page", () => {
     serve(created);
     const { user, title } = await openForm();
     await user.type(title, "Write docs{Enter}");
-    await screen.findByText("Task created: Write docs");
+    await screen.findByText("Task created: Write docs", { ignore: '[role="status"]' });
 
     await user.click(screen.getByRole("link", { name: "New task" }));
     await user.click(await screen.findByRole("link", { name: "Cancel" }));
 
     await screen.findByRole("cell", { name: "Write docs" });
-    expect(screen.queryByText(/Task created/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Task created/, { ignore: '[role="status"]' })).not.toBeInTheDocument();
   });
 
   it.each([
