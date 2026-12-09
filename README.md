@@ -2,9 +2,9 @@
 
 A task assignment app built for the take-home test. Developers have skills, tasks require skills, and a task can only be assigned to a developer who has every skill it requires.
 
-The app is built one part at a time. Part 1, the PostgreSQL database, is complete. The API (Part 2) and the React frontend (Part 3) come next.
+The app is built one part at a time. Part 1, the PostgreSQL database, is complete. Part 2, the API, is in progress: the server, its error format and a health check run today, and the endpoints follow. The React frontend (Part 3) comes next.
 
-## Run the database and tests
+## Run the database, API and tests
 
 You need Docker with Docker Compose, and Node.js 22.12 or later.
 
@@ -29,7 +29,7 @@ You need Docker with Docker Compose, and Node.js 22.12 or later.
    cp .env.example .env
    ```
 
-   If you changed `POSTGRES_PORT` in step 1, change the port in `DATABASE_URL` to match.
+   `DATABASE_URL` is the database the API and the migrations use. `PORT` is the port the API listens on, 3000 by default. If you changed `POSTGRES_PORT` in step 1, change the port in `DATABASE_URL` to match.
 
 4. Apply the migrations.
 
@@ -47,7 +47,15 @@ You need Docker with Docker Compose, and Node.js 22.12 or later.
 
    The tests create a separate throwaway database for each test file and drop it afterwards. They never change the `taskapp` database.
 
-To check the types, run `npm run typecheck` in `backend`.
+6. Start the API.
+
+   ```bash
+   npm run dev
+   ```
+
+   It prints `API listening on http://localhost:3000` and restarts when a source file changes. In another terminal, `curl http://localhost:3000/api/health` prints `{"status":"ok"}`.
+
+To check the types, run `npm run typecheck` in `backend`. To run the API the way production does, run `npm run build`, then `npm start`, which runs the compiled JavaScript in `backend/dist`.
 
 ## Project layout
 
@@ -57,7 +65,11 @@ backend/
   migrations/               numbered SQL migrations, applied in file name order
   src/db/migrate.ts         the migration runner
   src/db/migrateCli.ts      entry point for npm run migrate
-  src/db/pool.ts            connection pool, configured by DATABASE_URL
+  src/server.ts             entry point: reads the configuration, creates the pool, starts the API
+  src/app.ts                createApp(pool): the Express app and its routes
+  src/config.ts             reads and checks DATABASE_URL and PORT
+  src/errors.ts             the error format and the error handler
+  src/db/pool.ts            creates the connection pool
   tests/                    Vitest tests that run against PostgreSQL
 frontend/                   empty until Part 3, the React app
 ```
@@ -206,6 +218,32 @@ At those isolation levels, a transaction cannot assign a task, add or change a t
 
 To change the schema, add a new file named like `004_describe_the_change.sql`. Never edit a migration that is already on `main`.
 
+## API
+
+The API serves JSON under `/api` on port 3000. The endpoints for tasks, developers and skills are added during Part 2.
+
+### Errors
+
+Every error response has the same shape:
+
+```json
+{ "error": { "code": "NOT_FOUND", "message": "No route for GET /api/unknown" } }
+```
+
+Clients should branch on `code`, which is stable. `message` is for people and can change. Some errors add a `details` object.
+
+| Code | HTTP status | When |
+| --- | --- | --- |
+| `VALIDATION_ERROR` | 400 | The request body is not valid JSON |
+| `NOT_FOUND` | 404 | No route matches the method and path |
+| `PAYLOAD_TOO_LARGE` | 413 | The request body is larger than 100 KB |
+| `UNSUPPORTED_MEDIA_TYPE` | 415 | The body is not UTF-8, or uses a `Content-Encoding` the server cannot decode |
+| `INTERNAL_ERROR` | 500 | Anything unexpected. The server logs the cause; the response never includes it |
+
+### Health check
+
+`GET /api/health` runs `SELECT 1` on the database. It returns 200 `{"status":"ok"}`, or 503 `{"status":"unavailable"}` when the database does not answer. Docker Compose will use it to know when the API is ready.
+
 ## Tests
 
 The tests use Vitest and run against a real PostgreSQL server, not a mock. Each test file creates a database with a random name, applies the migrations with the runner, and drops the database at the end. `migrate.test.ts` creates a new database for each test instead, because each test applies its own set of migration files.
@@ -216,6 +254,10 @@ The tests use Vitest and run against a real PostgreSQL server, not a mock. Each 
 | `seed.test.ts` | The seeded developers and skills, and running the seed a second time |
 | `migrate.test.ts` | Order, rollback on failure, each refusal, and two runners at once |
 | `assignee-skills.test.ts` | Each path of the skill rule, commit-time checking, two-connection races, and the refusal at other isolation levels |
+| `config.test.ts` | Reading `DATABASE_URL` and `PORT`, and the startup error when they are missing or invalid |
+| `api/app.test.ts` | The health check, and the error response for an unknown route and for each kind of unreadable request body |
+
+The API tests call the Express app in memory with Supertest. The app uses a connection pool for the test file's own database.
 
 The tests read `DATABASE_URL` from `backend/.env`, connect to the `postgres` database on the same server, and create their databases there. To use a different server, set `TEST_DATABASE_ADMIN_URL` to a connection URL for its `postgres` database.
 
@@ -227,15 +269,26 @@ The tests read `DATABASE_URL` from `backend/.env`, connect to the `postgres` dat
 - **Developer names are unique.** The seed links developers to skills by name, so names must identify one developer.
 - **Skill names are case-sensitive.** No feature creates skills, so `Frontend` and `frontend` cannot both arise in normal use.
 - **`SERIAL` ids.** An insert that supplies its own id can collide with a later generated id. No code supplies ids, so the collision does not arise.
+- **Express 5 for HTTP.** The API is a few JSON endpoints with no unusual performance needs, so the deciding factor was how easily a reader can follow the code. In Express a route is a function that takes a request and a response, and the framework adds little beyond routing and middleware. Since version 5 it also passes errors from `async` route handlers to the error handler, so the routes need no wrapper library. Alternatives considered:
+  - Fastify is faster and validates requests with JSON Schema. Its plugin and schema system adds concepts this API does not need, and Zod already does the validation.
+  - NestJS adds modules, decorators and dependency injection. That structure pays off in large services, not in a handful of endpoints.
+
+  The cost of Express is in its types: `req.body` is typed as `any`, so TypeScript would accept any use of it. Every route therefore parses the body with a Zod schema first and works only with the typed result.
+- **Strict TypeScript.** All backend code and tests are TypeScript (`.ts`). `tsconfig.json` turns on `strict` and adds stricter checks: `noUncheckedIndexedAccess` (an array or record lookup may be `undefined`), `exactOptionalPropertyTypes` (an optional property cannot be set to `undefined` by accident), `noImplicitReturns`, `noImplicitOverride`, `noFallthroughCasesInSwitch`, `noUnusedLocals`, `noUnusedParameters`, and `verbatimModuleSyntax` (type-only imports must say so). `npm run typecheck` checks the source and the tests, and `npm run build` compiles `src` only.
+- **The app receives its connection pool.** `createApp(pool)` does not create a pool itself, so each test file gives the app a pool for its own throwaway database, and only `server.ts` reads the real configuration.
+- **The configuration is checked at startup.** A missing `DATABASE_URL` or an invalid `PORT` stops the server with a message naming the variable, instead of failing on the first request.
 - **The API sets `updated_at`, not the database.** The API in Part 2 will set `updated_at` on every update. Until then, no code changes `updated_at` after the insert.
 
 ## Dependencies
 
 | Package | Why |
 | --- | --- |
+| `express` | HTTP server and routing for the API. |
+| `zod` | Checks data that comes from outside the program, such as environment variables and request bodies, and gives each check a TypeScript type. |
 | `pg` | PostgreSQL client for Node.js. It runs plain SQL and supports transactions and advisory locks. |
 | `typescript` | Static types for the backend. Pinned to 6.0 because `typescript-eslint`, planned for linting, supports TypeScript versions below 6.1 only. |
 | `tsx` | Runs TypeScript files directly, such as the migration command, without a build step. |
 | `vitest` | Test runner with native TypeScript and ES module support. |
 | `vite` | `vitest.config.ts` imports `loadEnv` from it to read `backend/.env`. Vitest also needs it as a peer dependency, and listing it pins the version that the config imports. |
-| `@types/node`, `@types/pg` | Type definitions for Node.js and `pg`. |
+| `supertest` | Sends HTTP requests to the Express app in tests without starting a server on a port. |
+| `@types/node`, `@types/pg`, `@types/express`, `@types/supertest` | Type definitions for those packages. |

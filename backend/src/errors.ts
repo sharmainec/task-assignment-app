@@ -1,0 +1,45 @@
+import type { ErrorRequestHandler, RequestHandler } from "express";
+
+export type ErrorCode = "VALIDATION_ERROR" | "NOT_FOUND" | "PAYLOAD_TOO_LARGE" | "UNSUPPORTED_MEDIA_TYPE" | "INTERNAL_ERROR";
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: ErrorCode,
+    message: string,
+    readonly details?: unknown,
+  ) {
+    super(message);
+  }
+}
+
+const bodyParserErrors: Record<string, () => ApiError> = {
+  "entity.parse.failed": () => new ApiError(400, "VALIDATION_ERROR", "Request body is not valid JSON"),
+  "entity.too.large": () => new ApiError(413, "PAYLOAD_TOO_LARGE", "Request body is larger than 100 KB"),
+  "charset.unsupported": () => new ApiError(415, "UNSUPPORTED_MEDIA_TYPE", "Request body must be UTF-8 JSON"),
+  "encoding.unsupported": () => new ApiError(415, "UNSUPPORTED_MEDIA_TYPE", "Request body encoding is not supported"),
+};
+
+function bodyParserType(error: unknown): string | undefined {
+  if (typeof error === "object" && error !== null && "type" in error && typeof error.type === "string") {
+    return error.type;
+  }
+  return undefined;
+}
+
+function toApiError(error: unknown): ApiError {
+  if (error instanceof ApiError) return error;
+  const fromBodyParser = bodyParserErrors[bodyParserType(error) ?? ""];
+  if (fromBodyParser) return fromBodyParser();
+  console.error(error);
+  return new ApiError(500, "INTERNAL_ERROR", "Something went wrong on the server");
+}
+
+export const notFound: RequestHandler = (req) => {
+  throw new ApiError(404, "NOT_FOUND", `No route for ${req.method} ${req.path}`);
+};
+
+export const errorHandler: ErrorRequestHandler = (error, _req, res, _next) => {
+  const { status, code, message, details } = toApiError(error);
+  res.status(status).json({ error: details === undefined ? { code, message } : { code, message, details } });
+};

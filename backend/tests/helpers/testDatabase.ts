@@ -20,6 +20,7 @@ async function withAdmin<T>(work: (admin: pg.Client) => Promise<T>): Promise<T> 
 
 export interface TestDatabase {
   name: string;
+  url: string;
   connect(): Promise<pg.Client>;
   drop(): Promise<void>;
 }
@@ -32,6 +33,7 @@ export async function createTestDatabase(prefix: string): Promise<TestDatabase> 
 
   return {
     name,
+    url: url.toString(),
     async connect() {
       const client = new pg.Client({ connectionString: url.toString() });
       await client.connect();
