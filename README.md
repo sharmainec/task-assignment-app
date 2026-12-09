@@ -1,3 +1,239 @@
 # Task Assignment App
 
-Full-stack task assignment app (React, Node.js, PostgreSQL). Work in progress.
+A task assignment app built for the take-home test. Developers have skills, tasks require skills, and a task can only be assigned to a developer who has every skill it requires.
+
+The app is built one part at a time. Part 1, the PostgreSQL database, is complete. The API (Part 2) and the React frontend (Part 3) come next.
+
+## Run the database and tests
+
+You need Docker with Docker Compose, and Node.js 22.12 or later.
+
+1. Start PostgreSQL from the repository root.
+
+   ```bash
+   docker compose up -d --wait db
+   ```
+
+   The command returns when the database is ready. The database listens on port 5432. If another PostgreSQL already uses port 5432, create a `.env` file in the repository root that contains `POSTGRES_PORT=5433`, and run the command again.
+
+2. Install the backend dependencies.
+
+   ```bash
+   cd backend
+   npm ci
+   ```
+
+3. Create the backend configuration.
+
+   ```bash
+   cp .env.example .env
+   ```
+
+   If you changed `POSTGRES_PORT` in step 1, change the port in `DATABASE_URL` to match.
+
+4. Apply the migrations.
+
+   ```bash
+   npm run migrate
+   ```
+
+   The first run prints `Applied 001_create_core_schema.sql, 002_seed_developers_and_skills.sql, 003_enforce_assignee_skills.sql`. A second run prints `Database is up to date`.
+
+5. Run the tests.
+
+   ```bash
+   npm test
+   ```
+
+   The tests create a separate throwaway database for each test file and drop it afterwards. They never change the `taskapp` database.
+
+To check the types, run `npm run typecheck` in `backend`.
+
+## Project layout
+
+```
+docker-compose.yml          PostgreSQL 16 service
+backend/
+  migrations/               numbered SQL migrations, applied in file name order
+  src/db/migrate.ts         the migration runner
+  src/db/migrateCli.ts      entry point for npm run migrate
+  src/db/pool.ts            connection pool, configured by DATABASE_URL
+  tests/                    Vitest tests that run against PostgreSQL
+frontend/                   empty until Part 3, the React app
+```
+
+## Database design
+
+```mermaid
+erDiagram
+	developers ||--o{ developer_skills : has
+	skills ||--o{ developer_skills : "held by"
+	tasks ||--o{ task_skills : requires
+	skills ||--o{ task_skills : "required by"
+	developers |o--o{ tasks : "assigned to"
+
+	developers {
+		serial id PK
+		varchar name UK
+	}
+	skills {
+		serial id PK
+		varchar name UK
+	}
+	tasks {
+		serial id PK
+		varchar title
+		task_status status
+		integer assignee_id FK
+		timestamptz created_at
+		timestamptz updated_at
+	}
+	developer_skills {
+		integer developer_id PK, FK
+		integer skill_id PK, FK
+	}
+	task_skills {
+		integer task_id PK, FK
+		integer skill_id PK, FK
+	}
+```
+
+The tables map to the brief as follows:
+
+- A developer has a name and any number of skills, through `developer_skills`.
+- A skill is shared. Many developers can hold the same skill, and many tasks can require it.
+- A task has a title, a status, and any number of required skills, through `task_skills`.
+- A task has at most one assignee, `tasks.assignee_id`. A developer can be assigned many tasks.
+- `status` is the `task_status` enum, with the values `To-do`, `In Progress`, and `Done`. New tasks start as `To-do`.
+
+### Constraints
+
+- Developer names and skill names are unique.
+- Developer names are at most 100 characters, skill names at most 50, and task titles at most 500.
+- Names and titles must contain at least one character that is not whitespace. The database rejects an empty string, spaces only, or tabs only.
+- Each join table has a composite primary key, so a developer cannot hold the same skill twice, and a task cannot require the same skill twice.
+- Indexes on `developer_skills(skill_id)`, `task_skills(skill_id)`, and `tasks(assignee_id)` serve the reverse lookups. The composite primary keys serve lookups by developer and by task.
+
+### What happens on delete
+
+| Deleted row | Effect |
+| --- | --- |
+| Developer | Their skill links are deleted. Their tasks stay and become unassigned. |
+| Task | Its required-skill links are deleted. |
+| Skill | Developer links to the skill are deleted. The delete fails if any task requires the skill. |
+
+### Seed data
+
+Migration `002_seed_developers_and_skills.sql` inserts the developers and skills from the brief.
+
+| Developer | Skills |
+| --- | --- |
+| Alice | Frontend |
+| Bob | Backend |
+| Carol | Frontend, Backend |
+| Dave | Backend |
+
+The seed links rows by name, never by id, and uses `ON CONFLICT DO NOTHING`. Running it again adds no duplicates and keeps rows that already exist.
+
+## The skill rule
+
+The brief says a task can only be assigned to a developer who has the skills it requires. The database enforces this rule in migration `003_enforce_assignee_skills.sql`. The assignee must have every skill that the task requires. A task that requires Frontend and Backend can go to Carol only. A task that requires no skills can go to anyone.
+
+### Why the database enforces it
+
+The rule spans three tables, so a `CHECK` constraint cannot express it. Checking it only in the API would let any other writer break it, such as a script, a migration, or a later feature. The API in Part 2 will check the rule too, so that it can return a clear error message. The triggers enforce the rule for every writer.
+
+### When the rule is checked
+
+Constraint triggers check the rule after every change that could break it:
+
+- A task is created with an assignee, or its assignee changes.
+- A required skill is added to or changed on a task that already has an assignee.
+- A developer loses or changes a skill that one of their assigned tasks requires.
+
+Removing a required skill from a task, or giving a developer a new skill, can only make the rule easier to meet, so those changes are not checked.
+
+The triggers are `DEFERRABLE INITIALLY DEFERRED`. PostgreSQL runs the check when the transaction commits, not after each statement. A transaction can pass through an invalid state, for example assigning a task first and adding the developer's skill second, as long as the data is valid when it commits. If the data is still invalid at commit, the whole transaction rolls back.
+
+To run the check before commit, run `SET CONSTRAINTS task_assignee_has_required_skills IMMEDIATE` inside the transaction.
+
+### What a violation looks like
+
+The commit fails with this error:
+
+- SQLSTATE `23514` (`check_violation`)
+- constraint `task_assignee_has_required_skills`
+- table `tasks`
+- the message `Developer 1 cannot be assigned task 7: missing required skill(s) Backend`
+- the detail `missing_skills=Backend`, which code can parse without reading the message
+
+The detail lists the missing skills sorted by name and separated by commas, for example `missing_skills=Backend,Frontend`. The same error appears when the change that breaks the rule is the removal of a developer's skill.
+
+### Why the checks take locks
+
+Two transactions that are each valid alone can break the rule together. Suppose one transaction removes Alice's Frontend skill while another assigns her a Frontend task. Neither transaction sees the other's uncommitted change, so without locks both checks pass and both commit.
+
+Each check locks rows with `SELECT ... FOR UPDATE` before it reads:
+
+- A check that starts from a task locks the task row, then the assignee's developer row.
+- A check that starts from a developer's skills locks the developer row.
+
+Two checks for the same developer therefore run one after the other. The second check waits for the first transaction to finish, then sees its changes. The task lock matters as well. Without it, a transaction that adds a required skill to a task can commit while another transaction assigns that task to a developer without the skill. The tests in `backend/tests/assignee-skills.test.ts` reproduce both races with two database connections, and they fail when the locks are removed.
+
+### Why the rule requires READ COMMITTED
+
+The locks work only under PostgreSQL's default isolation level, `READ COMMITTED`. At that level, each statement reads the latest committed data, so a check that waited for a lock sees the other transaction's change. Under `REPEATABLE READ` and `SERIALIZABLE`, a check reads the snapshot taken when its transaction started, and it can miss a concurrent change. In a test of four race patterns at every pair of isolation levels, the rule broke in 9 of 24 cases. In every broken case, the late transaction ran at `REPEATABLE READ` or `SERIALIZABLE`. `SERIALIZABLE` protected the rule only when both transactions used it.
+
+Each check therefore starts by checking the isolation level. In a transaction that is not `READ COMMITTED`, a change that needs the check fails with this error:
+
+- SQLSTATE `0A000` (`feature_not_supported`)
+- constraint `task_assignee_has_required_skills`
+- table `tasks`
+- the message `The assignee skill rule requires READ COMMITTED, but this transaction is REPEATABLE READ`
+
+At those isolation levels, a transaction cannot assign a task, add or change a task's required skill, or remove or change a developer's skill. That includes deleting a developer who has skills, or a skill that a developer has, because the delete removes rows from `developer_skills`. Reads, status changes, unassigning a task, removing a task's required skill, and giving a developer a new skill still work. The app uses `READ COMMITTED` for every transaction.
+
+## Migrations
+
+`npm run migrate` applies every migration in `backend/migrations` that the database has not recorded yet, in file name order. The runner works as follows:
+
+- It records each applied migration and a SHA-256 checksum of the file in the `schema_migrations` table.
+- It runs each migration in its own transaction. A failed migration rolls back completely, and the migrations before it stay applied.
+- It holds a PostgreSQL advisory lock while it runs, so two runners cannot apply the same migration at once.
+- It refuses to run when an applied migration was edited or deleted, when two files share a number, when a new file is numbered before one that is already applied, or when a file name does not look like `001_lowercase_words.sql`.
+
+To change the schema, add a new file named like `004_describe_the_change.sql`. Never edit a migration that is already on `main`.
+
+## Tests
+
+The tests use Vitest and run against a real PostgreSQL server, not a mock. Each test file creates a database with a random name, applies the migrations with the runner, and drops the database at the end. `migrate.test.ts` creates a new database for each test instead, because each test applies its own set of migration files.
+
+| File | Covers |
+| --- | --- |
+| `schema.test.ts` | Tables, keys, foreign keys, constraints, the status enum, delete behaviour, timestamps, and indexes |
+| `seed.test.ts` | The seeded developers and skills, and running the seed a second time |
+| `migrate.test.ts` | Order, rollback on failure, each refusal, and two runners at once |
+| `assignee-skills.test.ts` | Each path of the skill rule, commit-time checking, two-connection races, and the refusal at other isolation levels |
+
+The tests read `DATABASE_URL` from `backend/.env`, connect to the `postgres` database on the same server, and create their databases there. To use a different server, set `TEST_DATABASE_ADMIN_URL` to a connection URL for its `postgres` database.
+
+## Design decisions
+
+- **Plain SQL with `pg`, no ORM.** The skill rule needs triggers and row locks, and Part 4 needs recursive queries for subtasks. Both are clearer in SQL, and every query stays visible.
+- **Hand-written migrations with a small runner.** The runner is about 90 lines, and its tests show exactly how it behaves. A migration tool would add a dependency for the same result.
+- **An enum for task status.** The brief names a fixed set of statuses. An enum rejects unknown values without another table and join.
+- **Developer names are unique.** The seed links developers to skills by name, so names must identify one developer.
+- **Skill names are case-sensitive.** No feature creates skills, so `Frontend` and `frontend` cannot both arise in normal use.
+- **`SERIAL` ids.** An insert that supplies its own id can collide with a later generated id. No code supplies ids, so the collision does not arise.
+- **The API sets `updated_at`, not the database.** The API in Part 2 will set `updated_at` on every update. Until then, no code changes `updated_at` after the insert.
+
+## Dependencies
+
+| Package | Why |
+| --- | --- |
+| `pg` | PostgreSQL client for Node.js. It runs plain SQL and supports transactions and advisory locks. |
+| `typescript` | Static types for the backend. Pinned to 6.0 because `typescript-eslint`, planned for linting, supports TypeScript versions below 6.1 only. |
+| `tsx` | Runs TypeScript files directly, such as the migration command, without a build step. |
+| `vitest` | Test runner with native TypeScript and ES module support. |
+| `vite` | `vitest.config.ts` imports `loadEnv` from it to read `backend/.env`. Vitest also needs it as a peer dependency, and listing it pins the version that the config imports. |
+| `@types/node`, `@types/pg` | Type definitions for Node.js and `pg`. |
