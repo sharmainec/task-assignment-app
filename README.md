@@ -159,7 +159,7 @@ The brief says a task can only be assigned to a developer who has the skills it 
 
 ### Why the database enforces it
 
-The rule spans three tables, so a `CHECK` constraint cannot express it. Checking it only in the API would let any other writer break it, such as a script, a migration, or a later feature. The API in Part 2 will check the rule too, so that it can return a clear error message. The triggers enforce the rule for every writer.
+The rule spans three tables, so a `CHECK` constraint cannot express it. Checking it only in the API would let any other writer break it, such as a script, a migration, or a later feature. The triggers enforce the rule for every writer, and the API turns their refusal into a clear error message (see [Design decisions](#design-decisions)).
 
 ### When the rule is checked
 
@@ -240,7 +240,7 @@ The API serves JSON under `/api` on port 3000.
 | `GET /api/developers/:id` | One developer, their skills, and the tasks assigned to them |
 | `GET /api/health` | Whether the API can reach the database |
 
-Skills and developers are sorted by name. An `:id` must be a whole number from 1 to 2147483647, the range of the database's `SERIAL` ids. Any other value, such as `0`, `abc`, `1.5` or `01`, returns `VALIDATION_ERROR`.
+Skills and developers are sorted by name. An `:id` must be a whole number from 1 to 2147483647, the range of the database's `SERIAL` ids. Any other value, such as `0`, `abc`, `1.5`, `01` or a broken percent-encoding like `%E0`, returns `VALIDATION_ERROR`.
 
 ### Tasks
 
@@ -381,7 +381,7 @@ Clients should branch on `code`, which is stable. `message` is for people and ca
 
 | Code | HTTP status | When |
 | --- | --- | --- |
-| `VALIDATION_ERROR` | 400 | The request body is not valid JSON, or a value in the request is not valid. `details.issues` lists each problem with its `path` and `message` |
+| `VALIDATION_ERROR` | 400 | The request body is not valid JSON, the URL path is not valid percent-encoding, or a value in the request is not valid. For an invalid value, `details.issues` lists each problem with its `path` and `message` |
 | `NOT_FOUND` | 404 | No route matches the method and path, or the task, skill or developer in the path does not exist |
 | `PAYLOAD_TOO_LARGE` | 413 | The request body is larger than 100 KB |
 | `UNSUPPORTED_MEDIA_TYPE` | 415 | The body is not UTF-8, or uses a `Content-Encoding` the server cannot decode |
@@ -405,7 +405,7 @@ The tests use Vitest and run against a real PostgreSQL server, not a mock. Each 
 | `migrate.test.ts` | Order, rollback on failure, each refusal, and two runners at once |
 | `assignee-skills.test.ts` | Each path of the skill rule, commit-time checking, two-connection races, and the refusal at other isolation levels |
 | `config.test.ts` | Reading `DATABASE_URL` and `PORT`, and the startup error when they are missing or invalid |
-| `api/app.test.ts` | The health check, a failed query returning `INTERNAL_ERROR` without its cause, and the error response for an unknown route and for each kind of unreadable request body |
+| `api/app.test.ts` | The health check, a failed query returning `INTERNAL_ERROR` without its cause, and the error response for an unknown route, a path that is not valid percent-encoding, and each kind of unreadable request body |
 | `api/skills.test.ts` | Listing skills, one skill with its developers, a missing skill, and each kind of invalid id |
 | `api/tasks-create-read.test.ts` | Creating a task, each kind of invalid body, unknown skills, rollback, connection reuse after failures, and reading one task or all tasks |
 | `api/tasks-update.test.ts` | Assigning, unassigning, refusing an unqualified or unknown developer, each status, both changes together, invalid bodies, a skill removed by another connection before the assignment commits, two assignments to one developer at once, and a database whose default isolation level is `REPEATABLE READ` |

@@ -50,6 +50,9 @@ function toApiError(error: unknown): ApiError {
     const issues = error.issues.map((issue) => ({ path: issue.path.map(String).join("."), message: issue.message }));
     return new ApiError(400, "VALIDATION_ERROR", "Request is not valid", { issues });
   }
+  if (error instanceof URIError) {
+    return new ApiError(400, "VALIDATION_ERROR", "The URL path is not valid percent-encoding");
+  }
   if (error instanceof pg.DatabaseError && error.code === "23514" && error.constraint === "task_assignee_has_required_skills") {
     return skillMismatch(error);
   }

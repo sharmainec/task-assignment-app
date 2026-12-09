@@ -1,6 +1,7 @@
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { migrate } from "../src/db/migrate.js";
+import { TASK_STATUSES } from "../src/types.js";
 import { createTestDatabase, type TestDatabase } from "./helpers/testDatabase.js";
 
 interface ExpectedDbError {
@@ -108,9 +109,10 @@ describe("schema creation", () => {
     }
   });
 
-  it("defines exactly the three task statuses in order", async () => {
+  it("defines exactly the three task statuses in order, matching the API", async () => {
     const values = await rows<{ status: string }>("SELECT unnest(enum_range(NULL::task_status))::text AS status");
     expect(values.map((row) => row.status)).toEqual(["To-do", "In Progress", "Done"]);
+    expect(values.map((row) => row.status)).toEqual([...TASK_STATUSES]);
   });
 });
 

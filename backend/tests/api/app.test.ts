@@ -60,6 +60,15 @@ describe("error responses", () => {
     expect(response.body).toEqual({ error: { code: "NOT_FOUND", message: "No route for GET /api/unknown" } });
   });
 
+  it("returns VALIDATION_ERROR for a path parameter that is not valid percent-encoding", async () => {
+    const response = await request(app).get("/api/tasks/%E0");
+
+    expect(response.status).toBe(400);
+    expect(response.body).toEqual({
+      error: { code: "VALIDATION_ERROR", message: "The URL path is not valid percent-encoding" },
+    });
+  });
+
   it("returns VALIDATION_ERROR for a body that is not valid JSON", async () => {
     const response = await request(app).post("/api/unknown").set("Content-Type", "application/json").send("{bad");
 
