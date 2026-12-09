@@ -48,8 +48,10 @@ export function useUpdateTask() {
     mutationFn: ({ id, change }: { id: number; change: TaskChange }) =>
       request<Task>(`/api/tasks/${id}`, { method: "PATCH", body: change }),
     onSuccess: async (saved) => {
+      const reloading = queryClient.isFetching({ queryKey: ["tasks"] }) > 0;
       await queryClient.cancelQueries({ queryKey: ["tasks"] });
       queryClient.setQueryData<Task[]>(["tasks"], (tasks) => tasks?.map((task) => (task.id === saved.id ? saved : task)));
+      if (reloading) void queryClient.invalidateQueries({ queryKey: ["tasks"] });
     },
     onError: (error) => {
       if (error instanceof ApiError && DEVELOPER_ERRORS.has(error.code)) {

@@ -1,6 +1,6 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { http, HttpResponse } from "msw";
+import { delay, http, HttpResponse } from "msw";
 import { describe, expect, it } from "vitest";
 import type { Task } from "../../src/api/types";
 import { renderApp } from "./renderApp";
@@ -214,6 +214,43 @@ describe("updating a task from the list", () => {
     await user.selectOptions((await selects("Build the homepage")).status, "Done");
 
     expect(await screen.findByRole("alert")).toHaveTextContent("This task no longer exists. Reload the page.");
+  });
+
+  it("a save on one row does not stop the reload that a refusal on another row started", async () => {
+    const audit = task({ id: 2, title: "Build the audit log", skills: [backend] });
+    let tasks = [homepage, audit];
+    let taskLoads = 0;
+    server.use(
+      http.get("/api/tasks", async () => {
+        taskLoads += 1;
+        if (taskLoads > 1) await delay(300);
+        return HttpResponse.json(tasks);
+      }),
+      http.patch("/api/tasks/1", () => {
+        tasks = tasks.map((each) => (each.id === 1 ? { ...each, assignee: { id: 3, name: "Carol" } } : each));
+        return HttpResponse.json(
+          { error: { code: "SKILL_MISMATCH", message: "Missing skills", details: { missingSkills: ["Frontend"] } } },
+          { status: 422 },
+        );
+      }),
+      http.patch("/api/tasks/2", () => {
+        const saved = { ...audit, status: "Done" as const };
+        tasks = tasks.map((each) => (each.id === 2 ? saved : each));
+        return HttpResponse.json(saved);
+      }),
+    );
+    const user = userEvent.setup();
+    renderApp("/");
+    const first = await selects("Build the homepage");
+    const second = await selects("Build the audit log");
+    await waitFor(() => expect(optionNames(first.assignee)).toContain("Alice"));
+
+    await user.selectOptions(first.assignee, "Alice");
+    await screen.findByRole("alert");
+    await user.selectOptions(second.status, "Done");
+
+    await waitFor(() => expect(first.assignee).toHaveDisplayValue("Carol"), { timeout: 2000 });
+    expect(second.status).toHaveDisplayValue("Done");
   });
 
   it("when developers fail to load, shows the current assignee only, blocks changes, and Try again recovers", async () => {
