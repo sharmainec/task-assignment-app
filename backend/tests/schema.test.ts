@@ -504,7 +504,7 @@ describe("indexes serve the intended lookups", () => {
   });
 });
 
-describe("current behaviour that needs a decision (passes today, see review notes)", () => {
+describe("behaviour the schema leaves to the application by design", () => {
   it("treats skill names that differ only in case as different skills", async () => {
     await insertSkill("Frontend");
     await insertSkill("frontend");

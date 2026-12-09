@@ -203,6 +203,53 @@ describe("within one transaction", () => {
       await expectRuleViolation(() => removeSkill(db, "Carol", "Frontend"), "Frontend");
     });
 
+    it("rejects changing a developer's skill that one of their assigned tasks requires", async () => {
+      await createTask(db, "Homepage", { skills: ["Frontend"], assignee: "Alice" });
+      await checkRuleNow();
+
+      await expectRuleViolation(
+        () =>
+          db.query("UPDATE developer_skills SET skill_id = $3 WHERE developer_id = $1 AND skill_id = $2", [
+            developers.Alice,
+            skills.Frontend,
+            skills.Backend,
+          ]),
+        "Frontend",
+      );
+    });
+
+    it("rejects moving a skill to another developer when an assigned task still requires it", async () => {
+      await createTask(db, "Homepage", { skills: ["Frontend"], assignee: "Alice" });
+      await checkRuleNow();
+
+      await expectRuleViolation(
+        () =>
+          db.query("UPDATE developer_skills SET developer_id = $2 WHERE developer_id = $1 AND skill_id = $3", [
+            developers.Alice,
+            developers.Dave,
+            skills.Frontend,
+          ]),
+        "Frontend",
+      );
+    });
+
+    it("allows changing a developer's skill that none of their assigned tasks requires", async () => {
+      await createTask(db, "Homepage", { skills: ["Frontend"], assignee: "Carol" });
+
+      await db.query("UPDATE developer_skills SET developer_id = $2 WHERE developer_id = $1 AND skill_id = $3", [
+        developers.Carol,
+        developers.Alice,
+        skills.Backend,
+      ]);
+      await checkRuleNow();
+
+      const { rows } = await db.query("SELECT 1 FROM developer_skills WHERE developer_id = $1 AND skill_id = $2", [
+        developers.Alice,
+        skills.Backend,
+      ]);
+      expect(rows).toHaveLength(1);
+    });
+
     it("allows removing a developer's skill that none of their assigned tasks requires", async () => {
       await createTask(db, "Homepage", { skills: ["Frontend"], assignee: "Carol" });
       await createTask(db, "Audit logs", { skills: ["Backend"], assignee: "Bob" });
