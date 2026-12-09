@@ -372,6 +372,32 @@ describe("committed transactions", () => {
     expect(await assigneeOf(task)).toBe("Alice");
   });
 
+  it("commits two transactions that assign different tasks to the same developer at the same time", async () => {
+    const homepage = await createTask(db, "Homepage", { skills: ["Frontend"] });
+    const profile = await createTask(db, "Profile page", { skills: ["Frontend"] });
+
+    await Promise.all([first.query("BEGIN"), second.query("BEGIN")]);
+    await assign(first, homepage, "Alice");
+    await assign(second, profile, "Alice");
+    const commits = await Promise.all([settle(first.query("COMMIT")), settle(second.query("COMMIT"))]);
+
+    expect(commits).toEqual([undefined, undefined]);
+    expect([await assigneeOf(homepage), await assigneeOf(profile)]).toEqual(["Alice", "Alice"]);
+  });
+
+  it("commits two transactions that add different required skills to the same assigned task at the same time", async () => {
+    const task = await createTask(db, "Profile page", { assignee: "Carol" });
+
+    await Promise.all([first.query("BEGIN"), second.query("BEGIN")]);
+    await requireSkill(first, task, "Frontend");
+    await requireSkill(second, task, "Backend");
+    const commits = await Promise.all([settle(first.query("COMMIT")), settle(second.query("COMMIT"))]);
+
+    expect(commits).toEqual([undefined, undefined]);
+    const { rows } = await db.query("SELECT 1 FROM task_skills WHERE task_id = $1", [task]);
+    expect(rows).toHaveLength(2);
+  });
+
   describe("isolation levels other than READ COMMITTED", () => {
     type Change = (client: pg.Client, task: number) => Promise<pg.QueryResult>;
     const assignAlice: Change = (client, task) => assign(client, task, "Alice");

@@ -2,13 +2,39 @@
 
 A task assignment app built for the take-home test. Developers have skills, tasks require skills, and a task can only be assigned to a developer who has every skill it requires.
 
-The app is built one part at a time. Part 1, the PostgreSQL database, is complete. The API (Part 2) and the React frontend (Part 3) come next.
+The app is built one part at a time. Part 1, the PostgreSQL database, is complete. Part 2, the API, is complete: every endpoint the brief asks for works, and Docker Compose runs the API and the database together. The React frontend (Part 3) comes next.
 
-## Run the database and tests
+## Contents
 
-You need Docker with Docker Compose, and Node.js 22.12 or later.
+- [Run the API with Docker Compose](#run-the-api-with-docker-compose)
+- [Develop and test without the API container](#develop-and-test-without-the-api-container)
+- [System design](#system-design)
+- [Project layout](#project-layout)
+- [Database design](#database-design)
+- [The skill rule](#the-skill-rule)
+- [Migrations](#migrations)
+- [API](#api)
+- [Tests](#tests)
+- [Design decisions](#design-decisions)
+- [Dependencies](#dependencies)
 
-1. Start PostgreSQL from the repository root.
+## Run the API with Docker Compose
+
+You need Docker with Docker Compose. Run this command from the repository root:
+
+```bash
+docker compose up --build
+```
+
+Compose builds the API image, starts PostgreSQL, and starts the API once the database is healthy. The API container applies any pending migrations before it starts listening, so the first start creates the tables and the seed data. When the log shows `API listening on http://localhost:3000`, `curl http://localhost:3000/api/health` prints `{"status":"ok"}`. If you set `API_PORT`, use that port instead. The log still names port 3000, the port inside the container. On older Docker installs, `docker-compose up --build` does the same as `docker compose up --build`.
+
+The data lives in the `db-data` volume, so it survives `docker compose down` and a restart. `docker compose down -v` deletes it. If port 3000 or 5432 is taken, set `API_PORT` or `POSTGRES_PORT` in a `.env` file in the repository root.
+
+## Develop and test without the API container
+
+For development, run PostgreSQL in Docker and the API on your machine, so it restarts when a file changes. If the API container is running, stop it first with `docker compose stop api`, because both use port 3000. You need Node.js 22.12 or later.
+
+1. Start only PostgreSQL from the repository root.
 
    ```bash
    docker compose up -d --wait db
@@ -29,7 +55,7 @@ You need Docker with Docker Compose, and Node.js 22.12 or later.
    cp .env.example .env
    ```
 
-   If you changed `POSTGRES_PORT` in step 1, change the port in `DATABASE_URL` to match.
+   `DATABASE_URL` is the database the API and the migrations use. `PORT` is the port the API listens on, 3000 by default. If you changed `POSTGRES_PORT` in step 1, change the port in `DATABASE_URL` to match.
 
 4. Apply the migrations.
 
@@ -37,7 +63,7 @@ You need Docker with Docker Compose, and Node.js 22.12 or later.
    npm run migrate
    ```
 
-   The first run prints `Applied 001_create_core_schema.sql, 002_seed_developers_and_skills.sql, 003_enforce_assignee_skills.sql`. A second run prints `Database is up to date`.
+   The first run prints `Applied 001_create_core_schema.sql, 002_seed_developers_and_skills.sql, 003_enforce_assignee_skills.sql, 004_lock_rows_without_blocking_foreign_keys.sql`. A second run prints `Database is up to date`.
 
 5. Run the tests.
 
@@ -47,18 +73,52 @@ You need Docker with Docker Compose, and Node.js 22.12 or later.
 
    The tests create a separate throwaway database for each test file and drop it afterwards. They never change the `taskapp` database.
 
-To check the types, run `npm run typecheck` in `backend`.
+6. Start the API.
+
+   ```bash
+   npm run dev
+   ```
+
+   It prints `API listening on http://localhost:3000` and restarts when a source file changes. In another terminal, `curl http://localhost:3000/api/health` prints `{"status":"ok"}`.
+
+To check the types, run `npm run typecheck` in `backend`. To lint, run `npm run lint`. To run the compiled JavaScript without Docker, run `npm run build`, then `npm start`, which runs `backend/dist`.
+
+## System design
+
+Docker Compose runs two containers. `db` runs PostgreSQL 16, and `api` runs the Express 5 server on Node.js 22. The React frontend joins them in Part 3.
+
+A request passes through three layers:
+
+1. `routes.ts` checks the path and body with Zod and returns `VALIDATION_ERROR` for anything invalid.
+2. `queries.ts` runs plain SQL with `pg`. Every write runs in one `READ COMMITTED` transaction.
+3. PostgreSQL stores the data and enforces every rule that must always hold: keys, constraints, and the skill rule. Triggers check the skill rule when the transaction commits.
+
+The API does not repeat these rules in TypeScript. When the database refuses a write, the API turns the refusal into a stable error code, such as `SKILL_MISMATCH`.
+
+[The skill rule](#the-skill-rule) explains the triggers and their locks. [API](#api) lists the endpoints and error codes. [Design decisions](#design-decisions) gives the reason for each choice.
 
 ## Project layout
 
 ```
-docker-compose.yml          PostgreSQL 16 service
+docker-compose.yml          PostgreSQL 16 and the API
+backend/Dockerfile          builds the API image: compiles TypeScript, then keeps production dependencies only
 backend/
   migrations/               numbered SQL migrations, applied in file name order
   src/db/migrate.ts         the migration runner
   src/db/migrateCli.ts      entry point for npm run migrate
-  src/db/pool.ts            connection pool, configured by DATABASE_URL
+  src/server.ts             entry point: reads the configuration, creates the pool, starts the API
+  src/app.ts                createApp(pool): the Express app and its routes
+  src/config.ts             reads and checks DATABASE_URL and PORT
+  src/errors.ts             the error format and the error handler
+  src/http.ts               request parsing shared by routes, such as the id in the path
+  src/types.ts              the shapes the API returns
+  src/skills/               routes.ts (HTTP) and queries.ts (SQL) for skills
+  src/developers/           routes.ts (HTTP) and queries.ts (SQL) for developers
+  src/tasks/                routes.ts, queries.ts, and schemas.ts (the request bodies tasks accept)
+  src/db/transaction.ts     runs a function in a READ COMMITTED transaction
+  src/db/pool.ts            creates the connection pool
   tests/                    Vitest tests that run against PostgreSQL
+  eslint.config.js          lint rules: typescript-eslint's type-aware recommended set
 frontend/                   empty until Part 3, the React app
 ```
 
@@ -137,11 +197,11 @@ The seed links rows by name, never by id, and uses `ON CONFLICT DO NOTHING`. Run
 
 ## The skill rule
 
-The brief says a task can only be assigned to a developer who has the skills it requires. The database enforces this rule in migration `003_enforce_assignee_skills.sql`. The assignee must have every skill that the task requires. A task that requires Frontend and Backend can go to Carol only. A task that requires no skills can go to anyone.
+The brief says a task can only be assigned to a developer who has the skills it requires. The database enforces this rule in migration `003_enforce_assignee_skills.sql`, with the row locks changed in `004_lock_rows_without_blocking_foreign_keys.sql`. The assignee must have every skill that the task requires. A task that requires Frontend and Backend can go to Carol only. A task that requires no skills can go to anyone.
 
 ### Why the database enforces it
 
-The rule spans three tables, so a `CHECK` constraint cannot express it. Checking it only in the API would let any other writer break it, such as a script, a migration, or a later feature. The API in Part 2 will check the rule too, so that it can return a clear error message. The triggers enforce the rule for every writer.
+The rule spans three tables, so a `CHECK` constraint cannot express it. Checking it only in the API would let any other writer break it, such as a script, a migration, or a later feature. The triggers enforce the rule for every writer, and the API turns their refusal into a clear error message (see [Design decisions](#design-decisions)).
 
 ### When the rule is checked
 
@@ -173,16 +233,18 @@ The detail lists the missing skills sorted by name and separated by commas, for 
 
 Two transactions that are each valid alone can break the rule together. Suppose one transaction removes Alice's Frontend skill while another assigns her a Frontend task. Neither transaction sees the other's uncommitted change, so without locks both checks pass and both commit.
 
-Each check locks rows with `SELECT ... FOR UPDATE` before it reads:
+Each check locks rows with `SELECT ... FOR NO KEY UPDATE` before it reads:
 
 - A check that starts from a task locks the task row, then the assignee's developer row.
 - A check that starts from a developer's skills locks the developer row.
 
 Two checks for the same developer therefore run one after the other. The second check waits for the first transaction to finish, then sees its changes. The task lock matters as well. Without it, a transaction that adds a required skill to a task can commit while another transaction assigns that task to a developer without the skill. The tests in `backend/tests/assignee-skills.test.ts` reproduce both races with two database connections, and they fail when the locks are removed.
 
+The lock is `FOR NO KEY UPDATE`. It conflicts with itself, so checks for one developer still run in turn. It does not conflict with the `FOR KEY SHARE` lock that PostgreSQL's foreign-key check takes when a task is assigned or gains a skill. Migration `003` used `FOR UPDATE`, which conflicts with `FOR KEY SHARE`, so two transactions that assigned tasks to the same developer at once could deadlock with error `40P01`. Migration `004` changes the lock to `FOR NO KEY UPDATE`. Two tests fail with `40P01` on `003` alone.
+
 ### Why the rule requires READ COMMITTED
 
-The locks work only under PostgreSQL's default isolation level, `READ COMMITTED`. At that level, each statement reads the latest committed data, so a check that waited for a lock sees the other transaction's change. Under `REPEATABLE READ` and `SERIALIZABLE`, a check reads the snapshot taken when its transaction started, and it can miss a concurrent change. In a test of four race patterns at every pair of isolation levels, the rule broke in 9 of 24 cases. In every broken case, the late transaction ran at `REPEATABLE READ` or `SERIALIZABLE`. `SERIALIZABLE` protected the rule only when both transactions used it.
+The locks work only under PostgreSQL's default isolation level, `READ COMMITTED`. At that level, each statement reads the latest committed data, so a check that waited for a lock sees the other transaction's change. Under `REPEATABLE READ` and `SERIALIZABLE`, a check reads the snapshot taken when its transaction started, and it can miss a concurrent change.
 
 Each check therefore starts by checking the isolation level. In a transaction that is not `READ COMMITTED`, a change that needs the check fails with this error:
 
@@ -202,7 +264,177 @@ At those isolation levels, a transaction cannot assign a task, add or change a t
 - It holds a PostgreSQL advisory lock while it runs, so two runners cannot apply the same migration at once.
 - It refuses to run when an applied migration was edited or deleted, when two files share a number, when a new file is numbered before one that is already applied, or when a file name does not look like `001_lowercase_words.sql`.
 
-To change the schema, add a new file named like `004_describe_the_change.sql`. Never edit a migration that is already on `main`.
+To change the schema, add a new file named like `005_describe_the_change.sql`. Never edit a migration that is already on `main`.
+
+## API
+
+The API serves JSON under `/api` on port 3000.
+
+| Method and path | Returns |
+| --- | --- |
+| `POST /api/tasks` | Creates a task and returns it |
+| `GET /api/tasks` | Every task, in the order they were created |
+| `GET /api/tasks/:id` | One task with all its properties |
+| `PATCH /api/tasks/:id` | Assigns or unassigns the task, changes its status, or both, and returns the task |
+| `GET /api/skills` | Every skill |
+| `GET /api/skills/:id` | One skill and the developers who have it |
+| `GET /api/developers` | Every developer and their skills |
+| `GET /api/developers/:id` | One developer, their skills, and the tasks assigned to them |
+| `GET /api/health` | Whether the API can reach the database |
+
+Skills and developers are sorted by name. An `:id` must be a whole number from 1 to 2147483647, the range of the database's `SERIAL` ids. Any other value, such as `0`, `abc`, `1.5`, `01` or a broken percent-encoding like `%E0`, returns `VALIDATION_ERROR`.
+
+### Tasks
+
+A task has this shape:
+
+```json
+{
+  "id": 7,
+  "title": "As a logged-in user, I want to update my profile",
+  "status": "To-do",
+  "skills": [{ "id": 2, "name": "Backend" }, { "id": 1, "name": "Frontend" }],
+  "assignee": null,
+  "createdAt": "2026-12-10T02:00:00.000Z",
+  "updatedAt": "2026-12-10T02:00:00.000Z"
+}
+```
+
+`status` is `To-do`, `In Progress` or `Done`. `assignee` is `null` or `{ "id", "name" }`. `skills` is sorted by name. Times are UTC in ISO 8601.
+
+```http
+POST /api/tasks
+Content-Type: application/json
+
+{ "title": "As a logged-in user, I want to update my profile", "skillIds": [1, 2] }
+
+201 Created
+Location: /api/tasks/7
+(the task, as above)
+```
+
+The body accepts two fields:
+
+- `title` (required): whitespace at either end is removed. The rest must be 1 to 500 characters, must contain something other than whitespace, and must not contain a NUL character.
+- `skillIds` (optional): the ids of the skills the task requires. Leaving it out is the same as `[]`. A repeated id is stored once.
+
+Any other field, including `assigneeId` and `status`, is rejected: a new task always starts as an unassigned To-do task. If a skill id does not exist, nothing is created and the response is:
+
+```json
+{ "error": { "code": "UNKNOWN_SKILL", "message": "Skill 99 does not exist", "details": { "skillIds": [99] } } }
+```
+
+`GET /api/tasks/:id` returns one task in the same shape, and `GET /api/tasks` returns a list of them.
+
+#### Assigning a task and changing its status
+
+```http
+PATCH /api/tasks/7
+Content-Type: application/json
+
+{ "assigneeId": 3, "status": "In Progress" }
+
+200 OK
+(the task, with its new assignee and status, and updatedAt set to now)
+```
+
+The body accepts `assigneeId`, `status`, or both, and at least one is required:
+
+- `assigneeId`: a developer id, or `null` to unassign. Leaving it out keeps the current assignee.
+- `status`: `To-do`, `In Progress` or `Done`, spelled exactly.
+
+Both changes are saved together or not at all. The developer must have every skill the task requires. The database checks this rule when the transaction commits (see [The skill rule](#the-skill-rule)), and the API turns a refusal into:
+
+```json
+{
+  "error": {
+    "code": "SKILL_MISMATCH",
+    "message": "The developer is missing required skills: Frontend",
+    "details": { "missingSkills": ["Frontend"] }
+  }
+}
+```
+
+A developer id that does not exist returns `UNKNOWN_DEVELOPER`.
+
+### Skills
+
+```http
+GET /api/skills
+
+200 OK
+[{ "id": 2, "name": "Backend" }, { "id": 1, "name": "Frontend" }]
+```
+
+```http
+GET /api/skills/1
+
+200 OK
+{ "id": 1, "name": "Frontend", "developers": [{ "id": 1, "name": "Alice" }, { "id": 3, "name": "Carol" }] }
+```
+
+### Developers
+
+```http
+GET /api/developers
+
+200 OK
+[
+  { "id": 1, "name": "Alice", "skills": [{ "id": 1, "name": "Frontend" }] },
+  { "id": 2, "name": "Bob", "skills": [{ "id": 2, "name": "Backend" }] },
+  { "id": 3, "name": "Carol", "skills": [{ "id": 2, "name": "Backend" }, { "id": 1, "name": "Frontend" }] },
+  { "id": 4, "name": "Dave", "skills": [{ "id": 2, "name": "Backend" }] }
+]
+```
+
+```http
+GET /api/developers/3
+
+200 OK
+{
+  "id": 3,
+  "name": "Carol",
+  "skills": [{ "id": 2, "name": "Backend" }, { "id": 1, "name": "Frontend" }],
+  "tasks": [{ "id": 7, "title": "As a logged-in user, I want to update my profile", "status": "In Progress" }]
+}
+```
+
+The ids in these examples depend on insert order. Clients should read ids from the API, never assume them.
+
+### Errors
+
+Every error response has the same shape:
+
+```json
+{ "error": { "code": "NOT_FOUND", "message": "Skill 99 does not exist" } }
+```
+
+```json
+{
+  "error": {
+    "code": "VALIDATION_ERROR",
+    "message": "Request is not valid",
+    "details": { "issues": [{ "path": "id", "message": "Must be a positive whole number" }] }
+  }
+}
+```
+
+Clients should branch on `code`, which is stable. `message` is for people and can change. Some errors add a `details` object.
+
+| Code | HTTP status | When |
+| --- | --- | --- |
+| `VALIDATION_ERROR` | 400 | The request body is not valid JSON, the URL path is not valid percent-encoding, or a value in the request is not valid. For an invalid value, `details.issues` lists each problem with its `path` and `message` |
+| `NOT_FOUND` | 404 | No route matches the method and path, or the task, skill or developer in the path does not exist |
+| `PAYLOAD_TOO_LARGE` | 413 | The request body is larger than 100 KB |
+| `UNSUPPORTED_MEDIA_TYPE` | 415 | The body is not UTF-8, or uses a `Content-Encoding` the server cannot decode |
+| `UNKNOWN_SKILL` | 422 | A skill id in the body does not exist. `details.skillIds` lists the missing ids |
+| `UNKNOWN_DEVELOPER` | 422 | The `assigneeId` in the body does not exist |
+| `SKILL_MISMATCH` | 422 | The developer lacks a skill the task requires. `details.missingSkills` lists the missing skills by name |
+| `INTERNAL_ERROR` | 500 | Anything unexpected. The server logs the cause; the response never includes it |
+
+### Health check
+
+`GET /api/health` runs `SELECT 1` on the database. It returns 200 `{"status":"ok"}`, or 503 `{"status":"unavailable"}` when the database does not answer. Docker Compose uses it to mark the API container healthy. Every request waits at most 5 seconds for a free database connection. If none is free by then, the health check answers 503 and any other request answers `INTERNAL_ERROR`.
 
 ## Tests
 
@@ -214,6 +446,14 @@ The tests use Vitest and run against a real PostgreSQL server, not a mock. Each 
 | `seed.test.ts` | The seeded developers and skills, and running the seed a second time |
 | `migrate.test.ts` | Order, rollback on failure, each refusal, and two runners at once |
 | `assignee-skills.test.ts` | Each path of the skill rule, commit-time checking, two-connection races, and the refusal at other isolation levels |
+| `config.test.ts` | Reading `DATABASE_URL` and `PORT`, and the startup error when they are missing or invalid |
+| `api/app.test.ts` | The health check, including a 503 within seconds when every connection is busy, a failed query returning `INTERNAL_ERROR` without its cause, and the error response for an unknown route, a path that is not valid percent-encoding, and each kind of unreadable request body |
+| `api/skills.test.ts` | Listing skills, one skill with its developers, a missing skill, and each kind of invalid id |
+| `api/tasks-create-read.test.ts` | Creating a task, each kind of invalid body, unknown skills, rollback, connection reuse after failures, and reading one task or all tasks |
+| `api/tasks-update.test.ts` | Assigning, unassigning, refusing an unqualified or unknown developer, each status, both changes together, invalid bodies, a skill removed by another connection before the assignment commits, two assignments to one developer at once, and a database whose default isolation level is `REPEATABLE READ` |
+| `api/developers.test.ts` | Listing developers with their skills, one developer with their tasks, a missing developer, and an invalid id |
+
+The API tests call the Express app in memory with Supertest. The app uses a connection pool for the test file's own database.
 
 The tests read `DATABASE_URL` from `backend/.env`, connect to the `postgres` database on the same server, and create their databases there. To use a different server, set `TEST_DATABASE_ADMIN_URL` to a connection URL for its `postgres` database.
 
@@ -225,15 +465,38 @@ The tests read `DATABASE_URL` from `backend/.env`, connect to the `postgres` dat
 - **Developer names are unique.** The seed links developers to skills by name, so names must identify one developer.
 - **Skill names are case-sensitive.** No feature creates skills, so `Frontend` and `frontend` cannot both arise in normal use.
 - **`SERIAL` ids.** An insert that supplies its own id can collide with a later generated id. No code supplies ids, so the collision does not arise.
-- **The API sets `updated_at`, not the database.** The API in Part 2 will set `updated_at` on every update. Until then, no code changes `updated_at` after the insert.
+- **Express 5 for HTTP.** The API is a few JSON endpoints with no unusual performance needs, so the deciding factor was how easily a reader can follow the code. In Express a route is a function that takes a request and a response, and the framework adds little beyond routing and middleware. Since version 5 it also passes errors from `async` route handlers to the error handler, so the routes need no wrapper library. Alternatives considered:
+  - Fastify is faster and validates requests with JSON Schema. Its plugin and schema system adds concepts this API does not need, and Zod already does the validation.
+  - NestJS adds modules, decorators and dependency injection. That structure pays off in large services, not in a handful of endpoints.
+
+  The cost of Express is in its types: `req.body` is typed as `any`, so TypeScript would accept any use of it. Every route therefore parses the body with a Zod schema first and works only with the typed result.
+- **Strict TypeScript.** All backend code and tests are TypeScript (`.ts`). `tsconfig.json` turns on `strict` and adds stricter checks: `noUncheckedIndexedAccess` (an array or record lookup may be `undefined`), `exactOptionalPropertyTypes` (an optional property cannot be set to `undefined` by accident), `noImplicitReturns`, `noImplicitOverride`, `noFallthroughCasesInSwitch`, `noUnusedLocals`, `noUnusedParameters`, and `verbatimModuleSyntax` (type-only imports must say so). `npm run typecheck` checks the source and the tests, and `npm run build` compiles `src` only. The one JavaScript file is `eslint.config.js`: Node 22.12, the minimum this project supports, cannot load a TypeScript config without one more package.
+- **Linting.** `npm run lint` runs typescript-eslint's type-aware recommended rules. The rules against using `any` values are off in `tests/` only: Supertest types `response.body` as `any`, and the test's assertions are what check it, so a cast would only pretend. In `src` they stay on, and they pass, so every request body is parsed before use. Unused parameters that start with `_` are allowed, as in `tsconfig.json`, because Express needs an error handler to declare four parameters.
+- **Each resource has a `routes.ts` and a `queries.ts`.** `routes.ts` parses the request, calls a query and sends the response. `queries.ts` holds the SQL. There is no service layer between them, because a service would only pass calls through. A task service arrives in Part 5, when creating a task first asks the LLM for its skills.
+- **Related rows come back as JSON from PostgreSQL.** Each list query nests a developer's skills, or a skill's developers, with `json_agg` in a subquery, so one request is one query, not one query per row. A developer or skill with nothing related gets `[]`.
+- **Every write runs in one transaction at `READ COMMITTED`.** `withTransaction` opens the transaction with the isolation level named explicitly, so a different default on the server cannot turn off the skill rule's checks. Creating a task inserts the task and its skills together, so a failure leaves nothing behind. The connection always goes back to the pool, and a connection whose rollback fails is closed instead of reused.
+- **The database decides the skill rule, and the API reports its decision.** The API does not check skills before it writes. A check in TypeScript would repeat the rule, and it could not see a change another transaction makes between that check and the commit. Instead the API maps the database's refusal (SQLSTATE `23514`, constraint `task_assignee_has_required_skills`) to `SKILL_MISMATCH`, with the missing skills read from the error's detail. A test removes Alice's skill from another connection while her assignment waits to commit, and the API still answers `SKILL_MISMATCH`.
+- **A status change does not write the assignee column.** `PATCH` updates only the columns in the body. The skill rule's trigger fires whenever `assignee_id` is written, even with the same value, and its check locks the developer row. Leaving the column out means a status change never waits on that lock.
+- **Unknown skills are found in the same statement that links them.** The insert into `task_skills` selects only skills that exist and returns their ids, so the API can name every missing id without a separate query. The foreign key still guarantees that no link to a missing skill is stored.
+- **The API checks the title before the database does.** Zod rejects a blank or too-long title with a message about the field, and the database check stays as the final guard. PostgreSQL's `[:space:]` includes U+0085, the next-line character, and JavaScript's `\s` does not. The title rule therefore adds U+0085 to its whitespace. Every title the database would reject as blank therefore fails in Zod first.
+- **The app receives its connection pool.** `createApp(pool)` does not create a pool itself, so each test file gives the app a pool for its own throwaway database, and only `server.ts` reads the real configuration.
+- **The configuration is checked at startup.** A missing `DATABASE_URL` or an invalid `PORT` stops the server with a message naming the variable, instead of failing on the first request.
+- **The API container applies migrations when it starts.** Its command runs the migration runner, then replaces itself with the server (`exec`), so Docker's stop signal reaches Node and the server shuts down at once. The runner skips migrations already applied and takes an advisory lock, so a restart or a second container is safe. A separate migration container would add a service for no benefit at this size.
+- **The API image is built in two stages.** The first installs every dependency and compiles TypeScript. The second installs production dependencies only, copies the compiled JavaScript and the migrations, and runs as the unprivileged `node` user.
+- **The API sets `updated_at`, not the database.** Every `PATCH` sets `updated_at = now()`, the time its transaction started. A database trigger could do the same, but the API is the only writer, and keeping it in the `UPDATE` keeps the behaviour visible in one place.
 
 ## Dependencies
 
 | Package | Why |
 | --- | --- |
+| `express` | HTTP server and routing for the API. |
+| `zod` | Checks data that comes from outside the program, such as environment variables and request bodies, and gives each check a TypeScript type. |
 | `pg` | PostgreSQL client for Node.js. It runs plain SQL and supports transactions and advisory locks. |
-| `typescript` | Static types for the backend. Pinned to 6.0 because `typescript-eslint`, planned for linting, supports TypeScript versions below 6.1 only. |
+| `typescript` | Static types for the backend. Pinned to 6.0 because `typescript-eslint` supports TypeScript versions below 6.1 only. |
+| `eslint` | Runs the lint rules in `eslint.config.js` with `npm run lint`. |
+| `typescript-eslint` | Lint rules that use the TypeScript types. They catch what the compiler allows, such as a promise that is never awaited, or a value of type `any`, like `req.body`, used without being parsed first. |
 | `tsx` | Runs TypeScript files directly, such as the migration command, without a build step. |
 | `vitest` | Test runner with native TypeScript and ES module support. |
 | `vite` | `vitest.config.ts` imports `loadEnv` from it to read `backend/.env`. Vitest also needs it as a peer dependency, and listing it pins the version that the config imports. |
-| `@types/node`, `@types/pg` | Type definitions for Node.js and `pg`. |
+| `supertest` | Sends HTTP requests to the Express app in tests without starting a server on a port. |
+| `@types/node`, `@types/pg`, `@types/express`, `@types/supertest` | Type definitions for those packages. |

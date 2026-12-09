@@ -1,8 +1,7 @@
 import pg from "pg";
 
-const connectionString = process.env.DATABASE_URL;
-if (!connectionString) {
-  throw new Error("DATABASE_URL is not set. Copy .env.example to .env and adjust it.");
+export function createPool(connectionString: string): pg.Pool {
+  const pool = new pg.Pool({ connectionString, connectionTimeoutMillis: 5_000 });
+  pool.on("error", (error) => console.error("An idle database connection failed:", error.message));
+  return pool;
 }
-
-export const pool = new pg.Pool({ connectionString });
