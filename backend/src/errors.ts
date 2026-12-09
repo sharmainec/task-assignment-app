@@ -1,4 +1,5 @@
 import type { ErrorRequestHandler, RequestHandler } from "express";
+import { z } from "zod";
 
 export type ErrorCode = "VALIDATION_ERROR" | "NOT_FOUND" | "PAYLOAD_TOO_LARGE" | "UNSUPPORTED_MEDIA_TYPE" | "INTERNAL_ERROR";
 
@@ -29,6 +30,10 @@ function bodyParserType(error: unknown): string | undefined {
 
 function toApiError(error: unknown): ApiError {
   if (error instanceof ApiError) return error;
+  if (error instanceof z.ZodError) {
+    const issues = error.issues.map((issue) => ({ path: issue.path.map(String).join("."), message: issue.message }));
+    return new ApiError(400, "VALIDATION_ERROR", "Request is not valid", { issues });
+  }
   const fromBodyParser = bodyParserErrors[bodyParserType(error) ?? ""];
   if (fromBodyParser) return fromBodyParser();
   console.error(error);

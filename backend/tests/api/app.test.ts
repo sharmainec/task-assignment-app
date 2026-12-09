@@ -43,6 +43,16 @@ describe("GET /api/health", () => {
 });
 
 describe("error responses", () => {
+  it("returns INTERNAL_ERROR without the cause when a query fails", async () => {
+    const closed = createPool(testDatabase.url);
+    await closed.end();
+
+    const response = await request(createApp(closed)).get("/api/skills");
+
+    expect(response.status).toBe(500);
+    expect(response.body).toEqual({ error: { code: "INTERNAL_ERROR", message: "Something went wrong on the server" } });
+  });
+
   it("returns NOT_FOUND for an unknown route", async () => {
     const response = await request(app).get("/api/unknown");
 

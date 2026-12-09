@@ -2,7 +2,7 @@
 
 A task assignment app built for the take-home test. Developers have skills, tasks require skills, and a task can only be assigned to a developer who has every skill it requires.
 
-The app is built one part at a time. Part 1, the PostgreSQL database, is complete. Part 2, the API, is in progress: the server, its error format and a health check run today, and the endpoints follow. The React frontend (Part 3) comes next.
+The app is built one part at a time. Part 1, the PostgreSQL database, is complete. Part 2, the API, is in progress: the endpoints that read skills and developers work today, and the task endpoints follow. The React frontend (Part 3) comes next.
 
 ## Run the database, API and tests
 
@@ -69,6 +69,10 @@ backend/
   src/app.ts                createApp(pool): the Express app and its routes
   src/config.ts             reads and checks DATABASE_URL and PORT
   src/errors.ts             the error format and the error handler
+  src/http.ts               request parsing shared by routes, such as the id in the path
+  src/types.ts              the shapes the API returns
+  src/skills/               routes.ts (HTTP) and queries.ts (SQL) for skills
+  src/developers/           routes.ts (HTTP) and queries.ts (SQL) for developers
   src/db/pool.ts            creates the connection pool
   tests/                    Vitest tests that run against PostgreSQL
 frontend/                   empty until Part 3, the React app
@@ -220,22 +224,86 @@ To change the schema, add a new file named like `004_describe_the_change.sql`. N
 
 ## API
 
-The API serves JSON under `/api` on port 3000. The endpoints for tasks, developers and skills are added during Part 2.
+The API serves JSON under `/api` on port 3000. The task endpoints are added later in Part 2.
+
+| Method and path | Returns |
+| --- | --- |
+| `GET /api/skills` | Every skill |
+| `GET /api/skills/:id` | One skill and the developers who have it |
+| `GET /api/developers` | Every developer and their skills |
+| `GET /api/developers/:id` | One developer, their skills, and the tasks assigned to them |
+| `GET /api/health` | Whether the API can reach the database |
+
+Lists are sorted by name. An `:id` must be a whole number from 1 to 2147483647, the range of the database's `SERIAL` ids. Any other value, such as `0`, `abc`, `1.5` or `01`, returns `VALIDATION_ERROR`.
+
+### Skills
+
+```http
+GET /api/skills
+
+200 OK
+[{ "id": 2, "name": "Backend" }, { "id": 1, "name": "Frontend" }]
+```
+
+```http
+GET /api/skills/1
+
+200 OK
+{ "id": 1, "name": "Frontend", "developers": [{ "id": 1, "name": "Alice" }, { "id": 3, "name": "Carol" }] }
+```
+
+### Developers
+
+```http
+GET /api/developers
+
+200 OK
+[
+  { "id": 1, "name": "Alice", "skills": [{ "id": 1, "name": "Frontend" }] },
+  { "id": 2, "name": "Bob", "skills": [{ "id": 2, "name": "Backend" }] },
+  { "id": 3, "name": "Carol", "skills": [{ "id": 2, "name": "Backend" }, { "id": 1, "name": "Frontend" }] },
+  { "id": 4, "name": "Dave", "skills": [{ "id": 2, "name": "Backend" }] }
+]
+```
+
+```http
+GET /api/developers/3
+
+200 OK
+{
+  "id": 3,
+  "name": "Carol",
+  "skills": [{ "id": 2, "name": "Backend" }, { "id": 1, "name": "Frontend" }],
+  "tasks": [{ "id": 7, "title": "As a logged-in user, I want to update my profile", "status": "In Progress" }]
+}
+```
+
+The ids in these examples depend on insert order. Clients should read ids from the API, never assume them.
 
 ### Errors
 
 Every error response has the same shape:
 
 ```json
-{ "error": { "code": "NOT_FOUND", "message": "No route for GET /api/unknown" } }
+{ "error": { "code": "NOT_FOUND", "message": "Skill 99 does not exist" } }
+```
+
+```json
+{
+  "error": {
+    "code": "VALIDATION_ERROR",
+    "message": "Request is not valid",
+    "details": { "issues": [{ "path": "id", "message": "Must be a positive whole number" }] }
+  }
+}
 ```
 
 Clients should branch on `code`, which is stable. `message` is for people and can change. Some errors add a `details` object.
 
 | Code | HTTP status | When |
 | --- | --- | --- |
-| `VALIDATION_ERROR` | 400 | The request body is not valid JSON |
-| `NOT_FOUND` | 404 | No route matches the method and path |
+| `VALIDATION_ERROR` | 400 | The request body is not valid JSON, or a value in the request is not valid. `details.issues` lists each problem with its `path` and `message` |
+| `NOT_FOUND` | 404 | No route matches the method and path, or the skill or developer in the path does not exist |
 | `PAYLOAD_TOO_LARGE` | 413 | The request body is larger than 100 KB |
 | `UNSUPPORTED_MEDIA_TYPE` | 415 | The body is not UTF-8, or uses a `Content-Encoding` the server cannot decode |
 | `INTERNAL_ERROR` | 500 | Anything unexpected. The server logs the cause; the response never includes it |
@@ -255,7 +323,9 @@ The tests use Vitest and run against a real PostgreSQL server, not a mock. Each 
 | `migrate.test.ts` | Order, rollback on failure, each refusal, and two runners at once |
 | `assignee-skills.test.ts` | Each path of the skill rule, commit-time checking, two-connection races, and the refusal at other isolation levels |
 | `config.test.ts` | Reading `DATABASE_URL` and `PORT`, and the startup error when they are missing or invalid |
-| `api/app.test.ts` | The health check, and the error response for an unknown route and for each kind of unreadable request body |
+| `api/app.test.ts` | The health check, a failed query returning `INTERNAL_ERROR` without its cause, and the error response for an unknown route and for each kind of unreadable request body |
+| `api/skills.test.ts` | Listing skills, one skill with its developers, a missing skill, and each kind of invalid id |
+| `api/developers.test.ts` | Listing developers with their skills, one developer with their tasks, a missing developer, and an invalid id |
 
 The API tests call the Express app in memory with Supertest. The app uses a connection pool for the test file's own database.
 
@@ -275,6 +345,8 @@ The tests read `DATABASE_URL` from `backend/.env`, connect to the `postgres` dat
 
   The cost of Express is in its types: `req.body` is typed as `any`, so TypeScript would accept any use of it. Every route therefore parses the body with a Zod schema first and works only with the typed result.
 - **Strict TypeScript.** All backend code and tests are TypeScript (`.ts`). `tsconfig.json` turns on `strict` and adds stricter checks: `noUncheckedIndexedAccess` (an array or record lookup may be `undefined`), `exactOptionalPropertyTypes` (an optional property cannot be set to `undefined` by accident), `noImplicitReturns`, `noImplicitOverride`, `noFallthroughCasesInSwitch`, `noUnusedLocals`, `noUnusedParameters`, and `verbatimModuleSyntax` (type-only imports must say so). `npm run typecheck` checks the source and the tests, and `npm run build` compiles `src` only.
+- **Each resource has a `routes.ts` and a `queries.ts`.** `routes.ts` parses the request, calls a query and sends the response. `queries.ts` holds the SQL. There is no service layer between them, because a service would only pass calls through. A task service arrives in Part 5, when creating a task first asks the LLM for its skills.
+- **Related rows come back as JSON from PostgreSQL.** Each list query nests a developer's skills, or a skill's developers, with `json_agg` in a subquery, so one request is one query, not one query per row. A developer or skill with nothing related gets `[]`.
 - **The app receives its connection pool.** `createApp(pool)` does not create a pool itself, so each test file gives the app a pool for its own throwaway database, and only `server.ts` reads the real configuration.
 - **The configuration is checked at startup.** A missing `DATABASE_URL` or an invalid `PORT` stops the server with a message naming the variable, instead of failing on the first request.
 - **The API sets `updated_at`, not the database.** The API in Part 2 will set `updated_at` on every update. Until then, no code changes `updated_at` after the insert.
