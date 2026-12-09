@@ -1,13 +1,10 @@
-import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import pg from "pg";
+import type pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { migrate } from "../src/db/migrate.js";
+import { createTestDatabase, type TestDatabase } from "./helpers/testDatabase.js";
 
-const adminUrl = process.env.TEST_DATABASE_ADMIN_URL ?? "postgres://taskapp:taskapp@localhost:5432/postgres";
-const migration = (file: string) => readFile(new URL(`../migrations/${file}`, import.meta.url), "utf8");
-const schemaSql = await migration("001_create_core_schema.sql");
-const seedSql = await migration("002_seed_developers_and_skills.sql");
-const databaseName = `seed_test_${randomBytes(6).toString("hex")}`;
+const seedSql = await readFile(new URL("../migrations/002_seed_developers_and_skills.sql", import.meta.url), "utf8");
 
 const expectedSkillsByDeveloper = [
   { name: "Alice", skills: ["Frontend"] },
@@ -16,22 +13,7 @@ const expectedSkillsByDeveloper = [
   { name: "Dave", skills: ["Backend"] },
 ];
 
-function urlForDatabase(name: string): string {
-  const url = new URL(adminUrl);
-  url.pathname = `/${name}`;
-  return url.toString();
-}
-
-async function withAdmin<T>(work: (admin: pg.Client) => Promise<T>): Promise<T> {
-  const admin = new pg.Client({ connectionString: adminUrl });
-  await admin.connect();
-  try {
-    return await work(admin);
-  } finally {
-    await admin.end();
-  }
-}
-
+let testDatabase: TestDatabase;
 let db: pg.Client;
 
 async function count(table: string): Promise<number> {
@@ -51,17 +33,14 @@ async function skillsByDeveloper(): Promise<{ name: string; skills: string[] }[]
 }
 
 beforeAll(async () => {
-  await withAdmin((admin) => admin.query(`CREATE DATABASE "${databaseName}"`));
-  db = new pg.Client({ connectionString: urlForDatabase(databaseName) });
-  await db.connect();
-  const { current_database } = (await db.query<{ current_database: string }>("SELECT current_database()")).rows[0]!;
-  if (current_database !== databaseName) throw new Error(`Refusing to run: connected to ${current_database}`);
-  await db.query(schemaSql);
+  testDatabase = await createTestDatabase("seed_test");
+  db = await testDatabase.connect();
+  await migrate(db);
 }, 30_000);
 
 afterAll(async () => {
   await db?.end();
-  await withAdmin((admin) => admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`));
+  await testDatabase?.drop();
 }, 30_000);
 
 beforeEach(async () => {
@@ -74,8 +53,6 @@ afterEach(async () => {
 
 describe("seed migration", () => {
   it("creates the brief's skills and developers with their skill links", async () => {
-    await db.query(seedSql);
-
     const skills = await db.query<{ name: string }>("SELECT name FROM skills ORDER BY name");
     expect(skills.rows.map((row) => row.name)).toEqual(["Backend", "Frontend"]);
     expect(await skillsByDeveloper()).toEqual(expectedSkillsByDeveloper);
@@ -83,14 +60,11 @@ describe("seed migration", () => {
   });
 
   it("leaves tasks empty", async () => {
-    await db.query(seedSql);
-
     expect(await count("tasks")).toBe(0);
     expect(await count("task_skills")).toBe(0);
   });
 
-  it("can run twice without errors or duplicate rows", async () => {
-    await db.query(seedSql);
+  it("can run again without errors or duplicate rows", async () => {
     await db.query(seedSql);
 
     expect(await count("skills")).toBe(2);
@@ -100,6 +74,7 @@ describe("seed migration", () => {
   });
 
   it("keeps rows that already exist and fills in only what is missing", async () => {
+    await db.query("TRUNCATE skills, developers RESTART IDENTITY CASCADE");
     const { id: backendId } = (await db.query<{ id: number }>("INSERT INTO skills (name) VALUES ('Backend') RETURNING id"))
       .rows[0]!;
     const { id: carolId } = (await db.query<{ id: number }>("INSERT INTO developers (name) VALUES ('Carol') RETURNING id"))

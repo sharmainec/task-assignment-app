@@ -1,27 +1,7 @@
-import { randomBytes } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-
-const adminUrl = process.env.TEST_DATABASE_ADMIN_URL ?? "postgres://taskapp:taskapp@localhost:5432/postgres";
-const schemaSql = await readFile(new URL("../migrations/001_create_core_schema.sql", import.meta.url), "utf8");
-const databaseName = `schema_test_${randomBytes(6).toString("hex")}`;
-
-function urlForDatabase(name: string): string {
-  const url = new URL(adminUrl);
-  url.pathname = `/${name}`;
-  return url.toString();
-}
-
-async function withAdmin<T>(work: (admin: pg.Client) => Promise<T>): Promise<T> {
-  const admin = new pg.Client({ connectionString: adminUrl });
-  await admin.connect();
-  try {
-    return await work(admin);
-  } finally {
-    await admin.end();
-  }
-}
+import { migrate } from "../src/db/migrate.js";
+import { createTestDatabase, type TestDatabase } from "./helpers/testDatabase.js";
 
 interface ExpectedDbError {
   code: string;
@@ -35,6 +15,7 @@ interface PlanNode {
   Plans?: PlanNode[];
 }
 
+let testDatabase: TestDatabase;
 let db: pg.Client;
 
 async function rows<T extends pg.QueryResultRow>(sql: string, params: unknown[] = []): Promise<T[]> {
@@ -101,17 +82,15 @@ async function indexesUsedBy(query: string): Promise<string[]> {
 }
 
 beforeAll(async () => {
-  await withAdmin((admin) => admin.query(`CREATE DATABASE "${databaseName}"`));
-  db = new pg.Client({ connectionString: urlForDatabase(databaseName) });
-  await db.connect();
-  const { current_database } = await one<{ current_database: string }>("SELECT current_database()");
-  if (current_database !== databaseName) throw new Error(`Refusing to run: connected to ${current_database}`);
-  await db.query(schemaSql);
+  testDatabase = await createTestDatabase("schema_test");
+  db = await testDatabase.connect();
+  await migrate(db);
+  await db.query("TRUNCATE skills, developers, tasks RESTART IDENTITY CASCADE");
 }, 30_000);
 
 afterAll(async () => {
   await db?.end();
-  await withAdmin((admin) => admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`));
+  await testDatabase?.drop();
 }, 30_000);
 
 beforeEach(async () => {
