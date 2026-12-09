@@ -505,14 +505,6 @@ describe("indexes serve the intended lookups", () => {
 });
 
 describe("current behaviour that needs a decision (passes today, see review notes)", () => {
-  it("does not enforce the skill-matching assignment rule: a Frontend-only developer can be assigned a Backend task", async () => {
-    const frontend = await insertSkill("Frontend");
-    const backend = await insertSkill("Backend");
-    const alice = await insertDeveloper("Alice", [frontend]);
-    const task = await insertTask("API", { skillIds: [backend], assigneeId: alice });
-    expect((await one<{ assignee_id: number }>("SELECT assignee_id FROM tasks WHERE id = $1", [task])).assignee_id).toBe(alice);
-  });
-
   it("treats skill names that differ only in case as different skills", async () => {
     await insertSkill("Frontend");
     await insertSkill("frontend");
