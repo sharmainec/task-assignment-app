@@ -55,7 +55,7 @@ You need Docker with Docker Compose, and Node.js 22.12 or later.
 
    It prints `API listening on http://localhost:3000` and restarts when a source file changes. In another terminal, `curl http://localhost:3000/api/health` prints `{"status":"ok"}`.
 
-To check the types, run `npm run typecheck` in `backend`. To run the API the way production does, run `npm run build`, then `npm start`, which runs the compiled JavaScript in `backend/dist`.
+To check the types, run `npm run typecheck` in `backend`. To lint, run `npm run lint`. To run the API the way production does, run `npm run build`, then `npm start`, which runs the compiled JavaScript in `backend/dist`.
 
 ## Project layout
 
@@ -77,6 +77,7 @@ backend/
   src/db/transaction.ts     runs a function in a READ COMMITTED transaction
   src/db/pool.ts            creates the connection pool
   tests/                    Vitest tests that run against PostgreSQL
+  eslint.config.js          lint rules: typescript-eslint's type-aware recommended set
 frontend/                   empty until Part 3, the React app
 ```
 
@@ -428,7 +429,8 @@ The tests read `DATABASE_URL` from `backend/.env`, connect to the `postgres` dat
   - NestJS adds modules, decorators and dependency injection. That structure pays off in large services, not in a handful of endpoints.
 
   The cost of Express is in its types: `req.body` is typed as `any`, so TypeScript would accept any use of it. Every route therefore parses the body with a Zod schema first and works only with the typed result.
-- **Strict TypeScript.** All backend code and tests are TypeScript (`.ts`). `tsconfig.json` turns on `strict` and adds stricter checks: `noUncheckedIndexedAccess` (an array or record lookup may be `undefined`), `exactOptionalPropertyTypes` (an optional property cannot be set to `undefined` by accident), `noImplicitReturns`, `noImplicitOverride`, `noFallthroughCasesInSwitch`, `noUnusedLocals`, `noUnusedParameters`, and `verbatimModuleSyntax` (type-only imports must say so). `npm run typecheck` checks the source and the tests, and `npm run build` compiles `src` only.
+- **Strict TypeScript.** All backend code and tests are TypeScript (`.ts`). `tsconfig.json` turns on `strict` and adds stricter checks: `noUncheckedIndexedAccess` (an array or record lookup may be `undefined`), `exactOptionalPropertyTypes` (an optional property cannot be set to `undefined` by accident), `noImplicitReturns`, `noImplicitOverride`, `noFallthroughCasesInSwitch`, `noUnusedLocals`, `noUnusedParameters`, and `verbatimModuleSyntax` (type-only imports must say so). `npm run typecheck` checks the source and the tests, and `npm run build` compiles `src` only. The one JavaScript file is `eslint.config.js`: Node 22.12, the minimum this project supports, cannot load a TypeScript config without one more package.
+- **Linting.** `npm run lint` runs typescript-eslint's type-aware recommended rules. The rules against using `any` values are off in `tests/` only: Supertest types `response.body` as `any`, and the test's assertions are what check it, so a cast would only pretend. In `src` they stay on, and they pass, so every request body is parsed before use. Unused parameters that start with `_` are allowed, as in `tsconfig.json`, because Express needs an error handler to declare four parameters.
 - **Each resource has a `routes.ts` and a `queries.ts`.** `routes.ts` parses the request, calls a query and sends the response. `queries.ts` holds the SQL. There is no service layer between them, because a service would only pass calls through. A task service arrives in Part 5, when creating a task first asks the LLM for its skills.
 - **Related rows come back as JSON from PostgreSQL.** Each list query nests a developer's skills, or a skill's developers, with `json_agg` in a subquery, so one request is one query, not one query per row. A developer or skill with nothing related gets `[]`.
 - **Every write runs in one transaction at `READ COMMITTED`.** `withTransaction` opens the transaction with the isolation level named explicitly, so a different default on the server cannot turn off the skill rule's checks. Creating a task inserts the task and its skills together, so a failure leaves nothing behind. The connection always goes back to the pool, and a connection whose rollback fails is closed instead of reused.
@@ -447,7 +449,9 @@ The tests read `DATABASE_URL` from `backend/.env`, connect to the `postgres` dat
 | `express` | HTTP server and routing for the API. |
 | `zod` | Checks data that comes from outside the program, such as environment variables and request bodies, and gives each check a TypeScript type. |
 | `pg` | PostgreSQL client for Node.js. It runs plain SQL and supports transactions and advisory locks. |
-| `typescript` | Static types for the backend. Pinned to 6.0 because `typescript-eslint`, planned for linting, supports TypeScript versions below 6.1 only. |
+| `typescript` | Static types for the backend. Pinned to 6.0 because `typescript-eslint` supports TypeScript versions below 6.1 only. |
+| `eslint` | Runs the lint rules in `eslint.config.js` with `npm run lint`. |
+| `typescript-eslint` | Lint rules that use the TypeScript types. They catch what the compiler allows, such as a promise that is never awaited, or a value of type `any`, like `req.body`, used without being parsed first. |
 | `tsx` | Runs TypeScript files directly, such as the migration command, without a build step. |
 | `vitest` | Test runner with native TypeScript and ES module support. |
 | `vite` | `vitest.config.ts` imports `loadEnv` from it to read `backend/.env`. Vitest also needs it as a peer dependency, and listing it pins the version that the config imports. |
