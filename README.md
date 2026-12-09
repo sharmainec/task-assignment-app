@@ -2,13 +2,25 @@
 
 A task assignment app built for the take-home test. Developers have skills, tasks require skills, and a task can only be assigned to a developer who has every skill it requires.
 
-The app is built one part at a time. Part 1, the PostgreSQL database, is complete. Part 2, the API, is in progress: every endpoint the brief asks for works, and running the API in Docker Compose follows. The React frontend (Part 3) comes next.
+The app is built one part at a time. Part 1, the PostgreSQL database, is complete. Part 2, the API, is complete: every endpoint the brief asks for works, and Docker Compose runs the API and the database together. The React frontend (Part 3) comes next.
 
-## Run the database, API and tests
+## Run the API with Docker Compose
 
-You need Docker with Docker Compose, and Node.js 22.12 or later.
+You need Docker with Docker Compose. From the repository root:
 
-1. Start PostgreSQL from the repository root.
+```bash
+docker compose up --build
+```
+
+Compose starts PostgreSQL, waits until it accepts connections, then builds and starts the API. The API container applies any pending migrations before it starts listening, so the first start creates the tables and the seed data. When the log shows `API listening on http://localhost:3000`, `curl http://localhost:3000/api/health` prints `{"status":"ok"}`.
+
+The data lives in the `db-data` volume, so it survives `docker compose down` and a restart. `docker compose down -v` deletes it. If port 3000 or 5432 is taken, set `API_PORT` or `POSTGRES_PORT` in a `.env` file in the repository root.
+
+## Develop and test without the API container
+
+For development, run PostgreSQL in Docker and the API on your machine, so it restarts when a file changes. If the API container is running, stop it first with `docker compose stop api`, because both use port 3000. You need Node.js 22.12 or later.
+
+1. Start only PostgreSQL from the repository root.
 
    ```bash
    docker compose up -d --wait db
@@ -60,7 +72,8 @@ To check the types, run `npm run typecheck` in `backend`. To lint, run `npm run 
 ## Project layout
 
 ```
-docker-compose.yml          PostgreSQL 16 service
+docker-compose.yml          PostgreSQL 16 and the API
+backend/Dockerfile          builds the API image: compiles TypeScript, then keeps production dependencies only
 backend/
   migrations/               numbered SQL migrations, applied in file name order
   src/db/migrate.ts         the migration runner
@@ -393,7 +406,7 @@ Clients should branch on `code`, which is stable. `message` is for people and ca
 
 ### Health check
 
-`GET /api/health` runs `SELECT 1` on the database. It returns 200 `{"status":"ok"}`, or 503 `{"status":"unavailable"}` when the database does not answer. Docker Compose will use it to know when the API is ready.
+`GET /api/health` runs `SELECT 1` on the database. It returns 200 `{"status":"ok"}`, or 503 `{"status":"unavailable"}` when the database does not answer. Docker Compose uses it to mark the API container healthy. A request waits at most 5 seconds for a free database connection, so the check fails instead of hanging when the database is stuck.
 
 ## Tests
 
@@ -406,7 +419,7 @@ The tests use Vitest and run against a real PostgreSQL server, not a mock. Each 
 | `migrate.test.ts` | Order, rollback on failure, each refusal, and two runners at once |
 | `assignee-skills.test.ts` | Each path of the skill rule, commit-time checking, two-connection races, and the refusal at other isolation levels |
 | `config.test.ts` | Reading `DATABASE_URL` and `PORT`, and the startup error when they are missing or invalid |
-| `api/app.test.ts` | The health check, a failed query returning `INTERNAL_ERROR` without its cause, and the error response for an unknown route, a path that is not valid percent-encoding, and each kind of unreadable request body |
+| `api/app.test.ts` | The health check, including a 503 within seconds when every connection is busy, a failed query returning `INTERNAL_ERROR` without its cause, and the error response for an unknown route, a path that is not valid percent-encoding, and each kind of unreadable request body |
 | `api/skills.test.ts` | Listing skills, one skill with its developers, a missing skill, and each kind of invalid id |
 | `api/tasks-create-read.test.ts` | Creating a task, each kind of invalid body, unknown skills, rollback, connection reuse after failures, and reading one task or all tasks |
 | `api/tasks-update.test.ts` | Assigning, unassigning, refusing an unqualified or unknown developer, each status, both changes together, invalid bodies, a skill removed by another connection before the assignment commits, two assignments to one developer at once, and a database whose default isolation level is `REPEATABLE READ` |
@@ -440,6 +453,8 @@ The tests read `DATABASE_URL` from `backend/.env`, connect to the `postgres` dat
 - **The API checks the title before the database does.** Zod rejects a blank or too-long title with a message about the field, and the database check stays as the final guard. Zod treats more characters as spaces than PostgreSQL does, never fewer: PostgreSQL counts U+0085 (next line) as a space and JavaScript's `trim` does not, so the title rule names it explicitly. A title PostgreSQL would reject can therefore never reach it.
 - **The app receives its connection pool.** `createApp(pool)` does not create a pool itself, so each test file gives the app a pool for its own throwaway database, and only `server.ts` reads the real configuration.
 - **The configuration is checked at startup.** A missing `DATABASE_URL` or an invalid `PORT` stops the server with a message naming the variable, instead of failing on the first request.
+- **The API container applies migrations when it starts.** Its command runs the migration runner, then replaces itself with the server (`exec`), so Docker's stop signal reaches Node and the server shuts down at once. The runner skips migrations already applied and takes an advisory lock, so a restart or a second container is safe. A separate migration container would add a service for no benefit at this size.
+- **The API image is built in two stages.** The first installs every dependency and compiles TypeScript. The second installs production dependencies only, copies the compiled JavaScript and the migrations, and runs as the unprivileged `node` user.
 - **The API sets `updated_at`, not the database.** Every `PATCH` sets `updated_at = now()`, the time its transaction started. A database trigger could do the same, but the API is the only writer, and keeping it in the `UPDATE` keeps the behaviour visible in one place.
 
 ## Dependencies

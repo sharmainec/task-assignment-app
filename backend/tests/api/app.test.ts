@@ -40,6 +40,21 @@ describe("GET /api/health", () => {
       await unreachable.end();
     }
   });
+
+  it("reports unavailable within seconds when every pooled connection is busy", async () => {
+    const busy = createPool(testDatabase.url);
+    const clients = await Promise.all(Array.from({ length: 10 }, () => busy.connect()));
+    try {
+      const started = Date.now();
+      const response = await request(createApp(busy)).get("/api/health");
+
+      expect(response.status).toBe(503);
+      expect(Date.now() - started).toBeLessThan(8_000);
+    } finally {
+      clients.forEach((client) => client.release());
+      await busy.end();
+    }
+  }, 15_000);
 });
 
 describe("error responses", () => {
