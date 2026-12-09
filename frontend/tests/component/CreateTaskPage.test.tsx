@@ -137,6 +137,23 @@ describe("create task page", () => {
     expect(recorded.posts).toHaveLength(1);
   });
 
+  it.each([
+    ["VALIDATION_ERROR", 400, { issues: "not a list" }],
+    ["UNKNOWN_SKILL", 422, { skillIds: "not a list" }],
+  ])("shows the API's message when %s details have an unexpected shape", async (code, status, details) => {
+    serve(() => HttpResponse.json({ error: { code, message: "The server refused the task", details } }, { status }));
+    const { user, title, save } = await openForm();
+
+    await user.type(title, "Looks fine");
+    await user.click(screen.getByRole("checkbox", { name: "Frontend" }));
+    await user.click(save);
+
+    expect(
+      await screen.findByText(code === "UNKNOWN_SKILL" ? /Some of the chosen skills no longer exist/ : "The server refused the task"),
+    ).toBeVisible();
+    expect(title).toHaveValue("Looks fine");
+  });
+
   it("shows the API's validation message on the title field", async () => {
     serve(() =>
       HttpResponse.json(

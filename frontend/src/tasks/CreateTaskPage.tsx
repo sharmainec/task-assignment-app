@@ -19,10 +19,11 @@ function problemFrom(error: Error): Problem {
     return { fields: { skills: "Some of the chosen skills no longer exist. The list is updated, so choose again." } };
   }
   if (error.code === "VALIDATION_ERROR") {
-    const details = error.details as { issues?: { path: string; message: string }[] } | undefined;
+    const details = error.details as { issues?: unknown } | undefined;
+    const issues = Array.isArray(details?.issues) ? (details.issues as { path: string; message: string }[]) : [];
     const fields: DraftErrors = {};
     const other: string[] = [];
-    for (const issue of details?.issues ?? []) {
+    for (const issue of issues) {
       if (issue.path === "title") fields.title ??= issue.message;
       else if (issue.path.startsWith("skillIds")) fields.skills ??= issue.message;
       else other.push(issue.message);
@@ -81,7 +82,8 @@ export function CreateTaskPage() {
       onError: (error) => {
         submitting.current = false;
         if (error instanceof ApiError && error.code === "UNKNOWN_SKILL") {
-          const unknown = (error.details as { skillIds?: number[] } | undefined)?.skillIds ?? [];
+          const details = error.details as { skillIds?: unknown } | undefined;
+          const unknown: unknown[] = Array.isArray(details?.skillIds) ? details.skillIds : [];
           setDraft((current) => ({ ...current, skillIds: current.skillIds.filter((id) => !unknown.includes(id)) }));
         }
         fail(problemFrom(error));
