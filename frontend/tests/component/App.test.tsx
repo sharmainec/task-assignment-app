@@ -1,20 +1,11 @@
-import { render, screen } from "@testing-library/react";
+import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router";
 import { describe, expect, it } from "vitest";
-import { App } from "../../src/App";
-
-function renderAt(path: string) {
-  return render(
-    <MemoryRouter initialEntries={[path]}>
-      <App />
-    </MemoryRouter>,
-  );
-}
+import { renderApp } from "./renderApp";
 
 describe("app layout and routes", () => {
   it("shows the task list at the root with navigation to both pages", () => {
-    renderAt("/");
+    renderApp("/");
 
     expect(screen.getByRole("heading", { level: 1, name: "Tasks" })).toBeInTheDocument();
     const nav = screen.getByRole("navigation", { name: "Main" });
@@ -25,7 +16,7 @@ describe("app layout and routes", () => {
 
   it("opens the task creation page from the New task link", async () => {
     const user = userEvent.setup();
-    renderAt("/");
+    renderApp("/");
 
     await user.click(screen.getByRole("link", { name: "New task" }));
 
@@ -35,7 +26,7 @@ describe("app layout and routes", () => {
 
   it("returns to the task list from the brand link", async () => {
     const user = userEvent.setup();
-    renderAt("/tasks/new");
+    renderApp("/tasks/new");
 
     await user.click(screen.getByRole("link", { name: "Task Assignment" }));
 
@@ -44,7 +35,7 @@ describe("app layout and routes", () => {
 
   it("shows a not found page with a way back for an unknown path", async () => {
     const user = userEvent.setup();
-    renderAt("/no/such/page");
+    renderApp("/no/such/page");
 
     expect(screen.getByRole("heading", { level: 1, name: "Page not found" })).toBeInTheDocument();
     await user.click(screen.getByRole("link", { name: "Go to tasks" }));
@@ -53,7 +44,7 @@ describe("app layout and routes", () => {
 
   it("offers a skip link as the first focusable element, pointing at the main content", async () => {
     const user = userEvent.setup();
-    renderAt("/");
+    renderApp("/");
 
     await user.tab();
 

@@ -1,0 +1,25 @@
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  white-space: nowrap;
+}
+
+.dot {
+  width: 0.625rem;
+  height: 0.625rem;
+  border-radius: 50%;
+  flex: none;
+}
+
+.todo {
+  background: var(--color-status-todo);
+}
+
+.inProgress {
+  background: var(--color-status-progress);
+}
+
+.done {
+  background: var(--color-status-done);
+}
