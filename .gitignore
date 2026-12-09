@@ -10,3 +10,5 @@ CLAUDE.md
 .audit/
 todo.md
 .vitest/
+test-results/
+playwright-report/

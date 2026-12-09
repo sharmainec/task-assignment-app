@@ -1,0 +1,239 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
+import { describe, expect, it } from "vitest";
+import type { Task } from "../../src/api/types";
+import { renderApp } from "./renderApp";
+import { backend, frontend, server, task } from "./server";
+
+type Recorded = { posts: unknown[]; skillLoads: number };
+
+function serve(post: (body: { title: string; skillIds: number[] }) => Promise<Response> | Response): Recorded {
+  const tasks: Task[] = [];
+  const recorded: Recorded = { posts: [], skillLoads: 0 };
+  server.use(
+    http.get("/api/tasks", () => HttpResponse.json(tasks)),
+    http.get("/api/skills", () => {
+      recorded.skillLoads += 1;
+      return HttpResponse.json([backend, frontend]);
+    }),
+    http.post("/api/tasks", async ({ request }) => {
+      const body = (await request.json()) as { title: string; skillIds: number[] };
+      recorded.posts.push(body);
+      const response = await post(body);
+      if (response.ok) tasks.push((await response.clone().json()) as Task);
+      return response;
+    }),
+  );
+  return recorded;
+}
+
+function created(body: { title: string; skillIds: number[] }): Response {
+  const skills = [backend, frontend].filter((skill) => body.skillIds.includes(skill.id));
+  return HttpResponse.json(task({ id: 7, title: body.title, skills }), { status: 201 });
+}
+
+async function openForm() {
+  const user = userEvent.setup();
+  renderApp("/tasks/new");
+  await screen.findByRole("checkbox", { name: "Frontend" });
+  return { user, title: screen.getByRole("textbox", { name: "Title" }), save: screen.getByRole("button", { name: "Save task" }) };
+}
+
+describe("create task page", () => {
+  it("offers a title and the skills from the API, and no assignee", async () => {
+    serve(created);
+    await openForm();
+
+    const skills = screen.getByRole("group", { name: "Required skills (optional)" });
+    expect(within(skills).getAllByRole("checkbox").map((box) => box.closest("label")?.textContent)).toEqual(["Backend", "Frontend"]);
+    expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+    expect(screen.queryByText(/assignee/i)).not.toBeInTheDocument();
+  });
+
+  it("sends the trimmed title and chosen skill ids, then shows the new task in the list", async () => {
+    const recorded = serve(created);
+    const { user, title, save } = await openForm();
+
+    await user.type(title, "  Build the homepage  ");
+    await user.click(screen.getByRole("checkbox", { name: "Frontend" }));
+    const regionsBeforeSave = screen.getAllByRole("status");
+    await user.click(save);
+
+    expect(await screen.findByRole("heading", { level: 1, name: "Tasks" })).toBeInTheDocument();
+    expect(recorded.posts).toEqual([{ title: "Build the homepage", skillIds: [1] }]);
+    expect(screen.getByText("Task created: Build the homepage", { ignore: '[role="status"]' })).toBeVisible();
+    const announcer = screen.getByText("Task created: Build the homepage", { selector: '[role="status"]' });
+    expect(regionsBeforeSave).toContain(announcer);
+    expect(await screen.findByRole("cell", { name: "Build the homepage" })).toBeInTheDocument();
+  });
+
+  it("creates a task without skills", async () => {
+    const recorded = serve(created);
+    const { user, title } = await openForm();
+
+    await user.type(title, "Write the release notes{Enter}");
+
+    await screen.findByRole("heading", { level: 1, name: "Tasks" });
+    expect(recorded.posts).toEqual([{ title: "Write the release notes", skillIds: [] }]);
+  });
+
+  it("shows the created message only once", async () => {
+    serve(created);
+    const { user, title } = await openForm();
+    await user.type(title, "Write docs{Enter}");
+    await screen.findByText("Task created: Write docs", { ignore: '[role="status"]' });
+
+    await user.click(screen.getByRole("link", { name: "New task" }));
+    await user.click(await screen.findByRole("link", { name: "Cancel" }));
+
+    await screen.findByRole("cell", { name: "Write docs" });
+    expect(screen.queryByText(/Task created/, { ignore: '[role="status"]' })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["blank", "   ", "Enter a title."],
+    ["too long", "a".repeat(501), "Use 500 characters or fewer."],
+  ])("stops a %s title before sending, explains it, and moves focus to the field", async (_name, text, message) => {
+    const recorded = serve(created);
+    const { user, title, save } = await openForm();
+
+    if (text.trim()) await user.click(title);
+    if (text.trim()) await user.paste(text);
+    else await user.type(title, text);
+    await user.click(save);
+
+    expect(title).toHaveAttribute("aria-invalid", "true");
+    expect(title).toHaveAccessibleDescription(expect.stringContaining(message) as string);
+    expect(title).toHaveFocus();
+    expect(recorded.posts).toEqual([]);
+
+    await user.click(screen.getByRole("checkbox", { name: "Frontend" }));
+    expect(title).toHaveAttribute("aria-invalid", "true");
+    await user.type(title, "x");
+    expect(title).toHaveAttribute("aria-invalid", "false");
+    expect(screen.queryByText(message)).not.toBeInTheDocument();
+  });
+
+  it("sends one request when Save is clicked twice and Enter is pressed during the save", async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const recorded = serve(async (body) => {
+      await gate;
+      return created(body);
+    });
+    const { user, title, save } = await openForm();
+
+    await user.type(title, "Build the homepage");
+    await user.dblClick(save);
+    await user.type(title, "{Enter}");
+    expect(save).toHaveTextContent("Saving…");
+    expect(save).toHaveAttribute("aria-disabled", "true");
+
+    release();
+    await screen.findByRole("heading", { level: 1, name: "Tasks" });
+    expect(recorded.posts).toHaveLength(1);
+  });
+
+  it.each([
+    ["VALIDATION_ERROR", 400, { issues: "not a list" }],
+    ["UNKNOWN_SKILL", 422, { skillIds: "not a list" }],
+  ])("shows the API's message when %s details have an unexpected shape", async (code, status, details) => {
+    serve(() => HttpResponse.json({ error: { code, message: "The server refused the task", details } }, { status }));
+    const { user, title, save } = await openForm();
+
+    await user.type(title, "Looks fine");
+    await user.click(screen.getByRole("checkbox", { name: "Frontend" }));
+    await user.click(save);
+
+    expect(
+      await screen.findByText(code === "UNKNOWN_SKILL" ? /Some of the chosen skills no longer exist/ : "The server refused the task"),
+    ).toBeVisible();
+    expect(title).toHaveValue("Looks fine");
+  });
+
+  it("shows the API's validation message on the title field", async () => {
+    serve(() =>
+      HttpResponse.json(
+        { error: { code: "VALIDATION_ERROR", message: "Request is not valid", details: { issues: [{ path: "title", message: "Must not be blank" }] } } },
+        { status: 400 },
+      ),
+    );
+    const { user, title, save } = await openForm();
+
+    await user.type(title, "Looks fine");
+    await user.click(save);
+
+    await waitFor(() => expect(title).toHaveAccessibleDescription(expect.stringContaining("Must not be blank") as string));
+    expect(title).toHaveFocus();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("when a chosen skill no longer exists, unticks it, reloads the skills and asks again", async () => {
+    const recorded = serve(() =>
+      HttpResponse.json({ error: { code: "UNKNOWN_SKILL", message: "Skill 1 does not exist", details: { skillIds: [1] } } }, { status: 422 }),
+    );
+    const { user, title, save } = await openForm();
+
+    await user.type(title, "Build the homepage");
+    await user.click(screen.getByRole("checkbox", { name: "Backend" }));
+    await user.click(screen.getByRole("checkbox", { name: "Frontend" }));
+    await user.click(save);
+
+    const skills = screen.getByRole("group", { name: "Required skills (optional)" });
+    await waitFor(() => expect(skills).toHaveAccessibleDescription(expect.stringContaining("Some of the chosen skills no longer exist") as string));
+    expect(screen.getByRole("checkbox", { name: "Frontend" })).not.toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Backend" })).toBeChecked();
+    await waitFor(() => expect(recorded.skillLoads).toBe(2));
+    expect(title).toHaveValue("Build the homepage");
+  });
+
+  it("keeps the draft when the server cannot be reached, and a second try succeeds", async () => {
+    let calls = 0;
+    const recorded = serve((body) => {
+      calls += 1;
+      return calls === 1 ? HttpResponse.error() : created(body);
+    });
+    const { user, title, save } = await openForm();
+
+    await user.type(title, "Build the homepage");
+    await user.click(screen.getByRole("checkbox", { name: "Frontend" }));
+    await user.click(save);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Can't reach the server. Check your connection and try again.");
+    expect(alert).toHaveFocus();
+    expect(title).toHaveValue("Build the homepage");
+    expect(screen.getByRole("checkbox", { name: "Frontend" })).toBeChecked();
+    expect(save).toHaveTextContent("Save task");
+
+    await user.click(save);
+    await screen.findByRole("heading", { level: 1, name: "Tasks" });
+    expect(recorded.posts).toHaveLength(2);
+  });
+
+  it("when skills fail to load, offers Try again and still allows saving without skills", async () => {
+    let skillCalls = 0;
+    const recorded = serve(created);
+    server.use(
+      http.get("/api/skills", () => {
+        skillCalls += 1;
+        return skillCalls === 1
+          ? HttpResponse.json({ error: { code: "INTERNAL_ERROR", message: "Something went wrong" } }, { status: 500 })
+          : HttpResponse.json([backend, frontend]);
+      }),
+    );
+    const user = userEvent.setup();
+    renderApp("/tasks/new");
+
+    expect(await screen.findByText("Couldn't load skills. You can still save the task without skills.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("checkbox", { name: "Frontend" })).toBeInTheDocument();
+
+    await user.type(screen.getByRole("textbox", { name: "Title" }), "Write docs{Enter}");
+    await screen.findByRole("heading", { level: 1, name: "Tasks" });
+    expect(recorded.posts).toEqual([{ title: "Write docs", skillIds: [] }]);
+  });
+});
