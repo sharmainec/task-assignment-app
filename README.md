@@ -4,15 +4,29 @@ A task assignment app built for the take-home test. Developers have skills, task
 
 The app is built one part at a time. Part 1, the PostgreSQL database, is complete. Part 2, the API, is complete: every endpoint the brief asks for works, and Docker Compose runs the API and the database together. The React frontend (Part 3) comes next.
 
+## Contents
+
+- [Run the API with Docker Compose](#run-the-api-with-docker-compose)
+- [Develop and test without the API container](#develop-and-test-without-the-api-container)
+- [System design](#system-design)
+- [Project layout](#project-layout)
+- [Database design](#database-design)
+- [The skill rule](#the-skill-rule)
+- [Migrations](#migrations)
+- [API](#api)
+- [Tests](#tests)
+- [Design decisions](#design-decisions)
+- [Dependencies](#dependencies)
+
 ## Run the API with Docker Compose
 
-You need Docker with Docker Compose. From the repository root:
+You need Docker with Docker Compose. Run this command from the repository root:
 
 ```bash
 docker compose up --build
 ```
 
-Compose starts PostgreSQL, waits until it accepts connections, then builds and starts the API. The API container applies any pending migrations before it starts listening, so the first start creates the tables and the seed data. When the log shows `API listening on http://localhost:3000`, `curl http://localhost:3000/api/health` prints `{"status":"ok"}`.
+Compose builds the API image, starts PostgreSQL, and starts the API once the database is healthy. The API container applies any pending migrations before it starts listening, so the first start creates the tables and the seed data. When the log shows `API listening on http://localhost:3000`, `curl http://localhost:3000/api/health` prints `{"status":"ok"}`. If you set `API_PORT`, use that port instead. The log still names port 3000, the port inside the container. On older Docker installs, `docker-compose up --build` does the same as `docker compose up --build`.
 
 The data lives in the `db-data` volume, so it survives `docker compose down` and a restart. `docker compose down -v` deletes it. If port 3000 or 5432 is taken, set `API_PORT` or `POSTGRES_PORT` in a `.env` file in the repository root.
 
@@ -67,7 +81,21 @@ For development, run PostgreSQL in Docker and the API on your machine, so it res
 
    It prints `API listening on http://localhost:3000` and restarts when a source file changes. In another terminal, `curl http://localhost:3000/api/health` prints `{"status":"ok"}`.
 
-To check the types, run `npm run typecheck` in `backend`. To lint, run `npm run lint`. To run the API the way production does, run `npm run build`, then `npm start`, which runs the compiled JavaScript in `backend/dist`.
+To check the types, run `npm run typecheck` in `backend`. To lint, run `npm run lint`. To run the compiled JavaScript without Docker, run `npm run build`, then `npm start`, which runs `backend/dist`.
+
+## System design
+
+Docker Compose runs two containers. `db` runs PostgreSQL 16, and `api` runs the Express 5 server on Node.js 22. The React frontend joins them in Part 3.
+
+A request passes through three layers:
+
+1. `routes.ts` checks the path and body with Zod and returns `VALIDATION_ERROR` for anything invalid.
+2. `queries.ts` runs plain SQL with `pg`. Every write runs in one `READ COMMITTED` transaction.
+3. PostgreSQL stores the data and enforces every rule that must always hold: keys, constraints, and the skill rule. Triggers check the skill rule when the transaction commits.
+
+The API does not repeat these rules in TypeScript. When the database refuses a write, the API turns the refusal into a stable error code, such as `SKILL_MISMATCH`.
+
+[The skill rule](#the-skill-rule) explains the triggers and their locks. [API](#api) lists the endpoints and error codes. [Design decisions](#design-decisions) gives the reason for each choice.
 
 ## Project layout
 
@@ -212,11 +240,11 @@ Each check locks rows with `SELECT ... FOR NO KEY UPDATE` before it reads:
 
 Two checks for the same developer therefore run one after the other. The second check waits for the first transaction to finish, then sees its changes. The task lock matters as well. Without it, a transaction that adds a required skill to a task can commit while another transaction assigns that task to a developer without the skill. The tests in `backend/tests/assignee-skills.test.ts` reproduce both races with two database connections, and they fail when the locks are removed.
 
-The lock is `FOR NO KEY UPDATE`, not `FOR UPDATE`. Assigning a task, or adding a skill to a task, makes PostgreSQL check the foreign key, and that check takes a `FOR KEY SHARE` lock on the developer or task row. `FOR UPDATE` conflicts with `FOR KEY SHARE`, so in `003` two transactions that assigned different tasks to Alice at the same time each waited at commit for the other's key lock, and PostgreSQL ended one with a deadlock error (`40P01`). The same happened when two transactions added skills to the same task. `FOR NO KEY UPDATE` still conflicts with itself, so the checks still run one at a time, but it does not conflict with `FOR KEY SHARE`. Migration `004` makes this change, because `003` was already on `main`. Two tests cover these cases and fail with `40P01` on `003` alone.
+The lock is `FOR NO KEY UPDATE`. It conflicts with itself, so checks for one developer still run in turn. It does not conflict with the `FOR KEY SHARE` lock that PostgreSQL's foreign-key check takes when a task is assigned or gains a skill. Migration `003` used `FOR UPDATE`, which conflicts with `FOR KEY SHARE`, so two transactions that assigned tasks to the same developer at once could deadlock with error `40P01`. Migration `004` changes the lock to `FOR NO KEY UPDATE`. Two tests fail with `40P01` on `003` alone.
 
 ### Why the rule requires READ COMMITTED
 
-The locks work only under PostgreSQL's default isolation level, `READ COMMITTED`. At that level, each statement reads the latest committed data, so a check that waited for a lock sees the other transaction's change. Under `REPEATABLE READ` and `SERIALIZABLE`, a check reads the snapshot taken when its transaction started, and it can miss a concurrent change. In a test of four race patterns at every pair of isolation levels, the rule broke in 9 of 24 cases. In every broken case, the late transaction ran at `REPEATABLE READ` or `SERIALIZABLE`. `SERIALIZABLE` protected the rule only when both transactions used it.
+The locks work only under PostgreSQL's default isolation level, `READ COMMITTED`. At that level, each statement reads the latest committed data, so a check that waited for a lock sees the other transaction's change. Under `REPEATABLE READ` and `SERIALIZABLE`, a check reads the snapshot taken when its transaction started, and it can miss a concurrent change.
 
 Each check therefore starts by checking the isolation level. In a transaction that is not `READ COMMITTED`, a change that needs the check fails with this error:
 
@@ -236,7 +264,7 @@ At those isolation levels, a transaction cannot assign a task, add or change a t
 - It holds a PostgreSQL advisory lock while it runs, so two runners cannot apply the same migration at once.
 - It refuses to run when an applied migration was edited or deleted, when two files share a number, when a new file is numbered before one that is already applied, or when a file name does not look like `001_lowercase_words.sql`.
 
-To change the schema, add a new file named like `004_describe_the_change.sql`. Never edit a migration that is already on `main`.
+To change the schema, add a new file named like `005_describe_the_change.sql`. Never edit a migration that is already on `main`.
 
 ## API
 
@@ -245,7 +273,7 @@ The API serves JSON under `/api` on port 3000.
 | Method and path | Returns |
 | --- | --- |
 | `POST /api/tasks` | Creates a task and returns it |
-| `GET /api/tasks` | Every task, oldest first |
+| `GET /api/tasks` | Every task, in the order they were created |
 | `GET /api/tasks/:id` | One task with all its properties |
 | `PATCH /api/tasks/:id` | Assigns or unassigns the task, changes its status, or both, and returns the task |
 | `GET /api/skills` | Every skill |
@@ -287,7 +315,7 @@ Location: /api/tasks/7
 
 The body accepts two fields:
 
-- `title` (required): spaces at either end are removed. The rest must be 1 to 500 characters, must contain something other than spaces, and must not contain a NUL character.
+- `title` (required): whitespace at either end is removed. The rest must be 1 to 500 characters, must contain something other than whitespace, and must not contain a NUL character.
 - `skillIds` (optional): the ids of the skills the task requires. Leaving it out is the same as `[]`. A repeated id is stored once.
 
 Any other field, including `assigneeId` and `status`, is rejected: a new task always starts as an unassigned To-do task. If a skill id does not exist, nothing is created and the response is:
@@ -406,7 +434,7 @@ Clients should branch on `code`, which is stable. `message` is for people and ca
 
 ### Health check
 
-`GET /api/health` runs `SELECT 1` on the database. It returns 200 `{"status":"ok"}`, or 503 `{"status":"unavailable"}` when the database does not answer. Docker Compose uses it to mark the API container healthy. A request waits at most 5 seconds for a free database connection, so the check fails instead of hanging when the database is stuck.
+`GET /api/health` runs `SELECT 1` on the database. It returns 200 `{"status":"ok"}`, or 503 `{"status":"unavailable"}` when the database does not answer. Docker Compose uses it to mark the API container healthy. Every request waits at most 5 seconds for a free database connection. If none is free by then, the health check answers 503 and any other request answers `INTERNAL_ERROR`.
 
 ## Tests
 
@@ -450,7 +478,7 @@ The tests read `DATABASE_URL` from `backend/.env`, connect to the `postgres` dat
 - **The database decides the skill rule, and the API reports its decision.** The API does not check skills before it writes. A check in TypeScript would repeat the rule, and it could not see a change another transaction makes between that check and the commit. Instead the API maps the database's refusal (SQLSTATE `23514`, constraint `task_assignee_has_required_skills`) to `SKILL_MISMATCH`, with the missing skills read from the error's detail. A test removes Alice's skill from another connection while her assignment waits to commit, and the API still answers `SKILL_MISMATCH`.
 - **A status change does not write the assignee column.** `PATCH` updates only the columns in the body. The skill rule's trigger fires whenever `assignee_id` is written, even with the same value, and its check locks the developer row. Leaving the column out means a status change never waits on that lock.
 - **Unknown skills are found in the same statement that links them.** The insert into `task_skills` selects only skills that exist and returns their ids, so the API can name every missing id without a separate query. The foreign key still guarantees that no link to a missing skill is stored.
-- **The API checks the title before the database does.** Zod rejects a blank or too-long title with a message about the field, and the database check stays as the final guard. Zod treats more characters as spaces than PostgreSQL does, never fewer: PostgreSQL counts U+0085 (next line) as a space and JavaScript's `trim` does not, so the title rule names it explicitly. A title PostgreSQL would reject can therefore never reach it.
+- **The API checks the title before the database does.** Zod rejects a blank or too-long title with a message about the field, and the database check stays as the final guard. PostgreSQL's `[:space:]` includes U+0085, the next-line character, and JavaScript's `\s` does not. The title rule therefore adds U+0085 to its whitespace. Every title the database would reject as blank therefore fails in Zod first.
 - **The app receives its connection pool.** `createApp(pool)` does not create a pool itself, so each test file gives the app a pool for its own throwaway database, and only `server.ts` reads the real configuration.
 - **The configuration is checked at startup.** A missing `DATABASE_URL` or an invalid `PORT` stops the server with a message naming the variable, instead of failing on the first request.
 - **The API container applies migrations when it starts.** Its command runs the migration runner, then replaces itself with the server (`exec`), so Docker's stop signal reaches Node and the server shuts down at once. The runner skips migrations already applied and takes an advisory lock, so a restart or a second container is safe. A separate migration container would add a service for no benefit at this size.
