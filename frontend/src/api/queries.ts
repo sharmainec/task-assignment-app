@@ -1,6 +1,6 @@
 import { QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError, request } from "./client";
-import type { Developer, Task, TaskChange } from "./types";
+import type { CreateTaskBody, Developer, Skill, Task, TaskChange } from "./types";
 
 export function createQueryClient(): QueryClient {
   return new QueryClient({
@@ -17,6 +17,27 @@ export function useTasks() {
 
 export function useDevelopers() {
   return useQuery({ queryKey: ["developers"], queryFn: () => request<Developer[]>("/api/developers") });
+}
+
+export function useSkills() {
+  return useQuery({ queryKey: ["skills"], queryFn: () => request<Skill[]>("/api/skills") });
+}
+
+export function useCreateTask() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: CreateTaskBody) => request<Task>("/api/tasks", { method: "POST", body }),
+    onSuccess: async (created) => {
+      await queryClient.cancelQueries({ queryKey: ["tasks"] });
+      queryClient.setQueryData<Task[]>(["tasks"], (tasks) => tasks && [...tasks, created]);
+      void queryClient.invalidateQueries({ queryKey: ["tasks"] });
+    },
+    onError: (error) => {
+      if (error instanceof ApiError && error.code === "UNKNOWN_SKILL") {
+        void queryClient.invalidateQueries({ queryKey: ["skills"] });
+      }
+    },
+  });
 }
 
 const DEVELOPER_ERRORS = new Set(["SKILL_MISMATCH", "UNKNOWN_DEVELOPER"]);

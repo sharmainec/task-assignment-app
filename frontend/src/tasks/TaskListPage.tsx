@@ -1,4 +1,5 @@
-import { Link } from "react-router";
+import { useEffect, useState } from "react";
+import { Link, useLocation, useNavigate } from "react-router";
 import { ApiError } from "../api/client";
 import { useDevelopers, useTasks } from "../api/queries";
 import type { Task } from "../api/types";
@@ -8,6 +9,13 @@ import styles from "./TaskListPage.module.css";
 
 export function TaskListPage() {
   const tasks = useTasks();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const [created] = useState(() => (location.state as { created?: string } | null)?.created);
+
+  useEffect(() => {
+    if (created !== undefined) void navigate(location.pathname, { replace: true, state: null });
+  }, [created, navigate, location.pathname]);
 
   return (
     <section className={styles.page}>
@@ -19,6 +27,11 @@ export function TaskListPage() {
           </p>
         )}
       </div>
+      {created !== undefined && (
+        <p role="status" className={styles.success}>
+          Task created: {created}
+        </p>
+      )}
       {tasks.isPending ? (
         <LoadingState label="Loading tasks" />
       ) : tasks.isError ? (

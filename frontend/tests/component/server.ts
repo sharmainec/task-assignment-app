@@ -26,4 +26,5 @@ export function task(overrides: Partial<Task> & Pick<Task, "id" | "title">): Tas
 export const server = setupServer(
   http.get("/api/tasks", () => HttpResponse.json([])),
   http.get("/api/developers", () => HttpResponse.json(developers)),
+  http.get("/api/skills", () => HttpResponse.json([backend, frontend])),
 );

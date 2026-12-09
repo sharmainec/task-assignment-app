@@ -19,3 +19,5 @@ export type Task = {
 };
 
 export type TaskChange = { assigneeId: number | null } | { status: TaskStatus };
+
+export type CreateTaskBody = { title: string; skillIds: number[] };
