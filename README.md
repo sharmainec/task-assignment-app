@@ -2,11 +2,11 @@
 
 A task assignment app built for the take-home test. Developers have skills, tasks require skills, and a task can only be assigned to a developer who has every skill it requires.
 
-The app is built one part at a time. Part 1, the PostgreSQL database, is complete. Part 2, the API, is complete: every endpoint the brief asks for works, and Docker Compose runs the API and the database together. Part 3, the React frontend, is in progress: the task list shows every task with its skills, its status and assignee can be changed from the list, and the Create task page adds tasks with optional skills. Running the frontend in Docker Compose follows.
+The app is built one part at a time. Part 1, the PostgreSQL database, is complete. Part 2, the API, is complete: every endpoint the brief asks for works. Part 3, the React frontend, is complete: the task list shows every task with its skills, its status and assignee can be changed from the list, and the Create task page adds tasks with optional skills. Docker Compose runs the frontend, the API and the database together.
 
 ## Contents
 
-- [Run the API with Docker Compose](#run-the-api-with-docker-compose)
+- [Run the app with Docker Compose](#run-the-app-with-docker-compose)
 - [Develop and test without the API container](#develop-and-test-without-the-api-container)
 - [System design](#system-design)
 - [Project layout](#project-layout)
@@ -18,7 +18,7 @@ The app is built one part at a time. Part 1, the PostgreSQL database, is complet
 - [Design decisions](#design-decisions)
 - [Dependencies](#dependencies)
 
-## Run the API with Docker Compose
+## Run the app with Docker Compose
 
 You need Docker with Docker Compose. Run this command from the repository root:
 
@@ -26,9 +26,11 @@ You need Docker with Docker Compose. Run this command from the repository root:
 docker compose up --build
 ```
 
-Compose builds the API image, starts PostgreSQL, and starts the API once the database is healthy. The API container applies any pending migrations before it starts listening, so the first start creates the tables and the seed data. When the log shows `API listening on http://localhost:3000`, `curl http://localhost:3000/api/health` prints `{"status":"ok"}`. If you set `API_PORT`, use that port instead. The log still names port 3000, the port inside the container. On older Docker installs, `docker-compose up --build` does the same as `docker compose up --build`.
+Compose builds the API and frontend images, then starts three containers in order. PostgreSQL starts first. The API starts once the database is healthy, and the `web` container starts once the API is healthy. The API container applies any pending migrations before it starts listening, so the first start creates the tables and the seed data.
 
-The data lives in the `db-data` volume, so it survives `docker compose down` and a restart. `docker compose down -v` deletes it. If port 3000 or 5432 is taken, set `API_PORT` or `POSTGRES_PORT` in a `.env` file in the repository root.
+Open http://localhost:8080 to use the app. `curl http://localhost:3000/api/health` prints `{"status":"ok"}`. The log names port 3000, the port inside the container. On older Docker installs, `docker-compose up --build` does the same as `docker compose up --build`.
+
+The data lives in the `db-data` volume, so it survives `docker compose down` and a restart. `docker compose down -v` deletes it. If port 8080, 3000 or 5432 is taken, set `WEB_PORT`, `API_PORT` or `POSTGRES_PORT` in a `.env` file in the repository root.
 
 ## Develop and test without the API container
 
@@ -115,7 +117,9 @@ The first command downloads the browser once. The tests start their own API on p
 
 ## System design
 
-Docker Compose runs two containers. `db` runs PostgreSQL 16, and `api` runs the Express 5 server on Node.js 22. The React frontend joins them in Part 3.
+Docker Compose runs three containers. `db` runs PostgreSQL 16, and `api` runs the Express 5 server on Node.js 22. `web` runs nginx, which serves the built React app and forwards every request under `/api/` to `api`. The browser talks to one address, so the API needs no CORS headers.
+
+The frontend loads data through TanStack Query and changes it only through the API. It offers only qualified developers in each assignee dropdown, but the database still decides: a refused change comes back as an error code, and the page shows the reason.
 
 A request passes through three layers:
 
@@ -130,7 +134,7 @@ The API does not repeat these rules in TypeScript. When the database refuses a w
 ## Project layout
 
 ```
-docker-compose.yml          PostgreSQL 16 and the API
+docker-compose.yml          PostgreSQL 16, the API, and the web container
 backend/Dockerfile          builds the API image: compiles TypeScript, then keeps production dependencies only
 backend/
   migrations/               numbered SQL migrations, applied in file name order
@@ -150,6 +154,8 @@ backend/
   tests/                    Vitest tests that run against PostgreSQL
   eslint.config.js          lint rules: typescript-eslint's type-aware recommended set
 frontend/
+  Dockerfile                builds the app with Node.js, then serves the files with nginx
+  nginx.conf                serves the app, returns index.html for page URLs, and forwards /api/ to the API
   index.html                the page that loads the app
   vite.config.ts            the dev server, its /api proxy, and the test settings
   src/main.tsx              entry point: mounts the app inside the router
@@ -547,7 +553,9 @@ The frontend's tests live in `frontend/tests`. Unit and component tests run with
 - **A change is shown as saved only after the API accepts it.** While a save runs, the dropdown shows the new value and ignores further changes, and a screen reader hears "Saving". The dropdown is marked `aria-disabled` rather than `disabled`, because a disabled element loses keyboard focus. When the API accepts the change, the row shows the task the API returned. When it refuses, the dropdown returns to the saved value and the reason appears under it.
 - **The form checks the title with the API's rules before sending.** The title is trimmed, must contain a visible character, must be at most 500 characters, and must not contain a NUL character. The form also treats U+0085 as a space, as PostgreSQL does. The API checks the same rules, and its messages appear on the matching field if the two ever disagree.
 - **One submit sends one request.** The form records a save in progress before React redraws, so a double click or a second Enter cannot send a second `POST`. If the save fails, the form keeps the title and skills, so nothing typed is lost.
-- **An unreachable server has one message.** Through the dev server or nginx, a stopped API answers with a 502 and an empty or HTML body, not a network failure. The client treats any reply that is not the API's JSON error format, and any request that gets no reply, as "Can't reach the server".
+- **nginx looks up the API's address on each request.** nginx starts even when the API is down, and it finds the API again after the API container restarts with a new address. A connection to the API gives up after 3 seconds, so a request never waits for nginx's default of 60 seconds while the API is stopped.
+- **Every page URL returns the app.** nginx answers any path that is not a file with `index.html`, so a reload or a direct link to `/tasks/new` works. Files under `/assets/` have a content hash in their names, so the browser may cache them for a year. `index.html` is never cached, so a new build reaches the browser at once.
+- **An unreachable server has one message.** Through the dev server or nginx, a stopped API answers with a 502 or a 504 and an empty or HTML body, not a network failure. The client treats any reply that is not the API's JSON error format, and any request that gets no reply, as "Can't reach the server".
 - **The end-to-end tests never share a server or a database with development.** They use their own ports and their own database, and Playwright refuses to reuse a server already running, so they cannot write into `taskapp`.
 - **Plain CSS with CSS Modules and design tokens.** Each component has a `.module.css` file whose class names Vite makes unique, and `tokens.css` holds the colours, spacing, type sizes and focus ring as CSS custom properties. Vite supports this with no extra package, and the app is small enough that a CSS framework would add more than it saves.
 - **The API sets `updated_at`, not the database.** Every `PATCH` sets `updated_at = now()`, the time its transaction started. A database trigger could do the same, but the API is the only writer, and keeping it in the `UPDATE` keeps the behaviour visible in one place.
@@ -577,6 +585,7 @@ The frontend's tests live in `frontend/tests`. Unit and component tests run with
 | `react`, `react-dom` | The brief asks for React. |
 | `@tanstack/react-query` | Loads data from the API and keeps it in one cache that both pages share. It tracks loading and error states, retries a failed load once, and refreshes the data when the window regains focus. |
 | `react-router` | Gives each page its own URL, so the Back button, links, and a reload work as expected. |
+| `nginx` (Docker image) | Serves the built app in Docker Compose and forwards `/api/` to the API. It is small and only serves files, so the production image runs no Node.js. |
 | `vite`, `@vitejs/plugin-react` | Development server and production build. The dev server forwards `/api` to the backend, so the browser talks to one address and the API needs no CORS headers. |
 | `typescript`, `@types/react`, `@types/react-dom`, `@types/node` | Static types, with the same strict settings as the backend. Pinned to 6.0 for `typescript-eslint`. |
 | `eslint`, `typescript-eslint`, `eslint-plugin-react-hooks` | The backend's type-aware lint rules, plus the rules of hooks, which catch a hook called conditionally or reading stale values. |
