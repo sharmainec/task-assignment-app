@@ -1,4 +1,6 @@
-export type TaskStatus = "To-do" | "In Progress" | "Done";
+export const TASK_STATUSES = ["To-do", "In Progress", "Done"] as const;
+
+export type TaskStatus = (typeof TASK_STATUSES)[number];
 
 export type Skill = { id: number; name: string };
 

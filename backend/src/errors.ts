@@ -1,4 +1,5 @@
 import type { ErrorRequestHandler, RequestHandler } from "express";
+import pg from "pg";
 import { z } from "zod";
 
 export type ErrorCode =
@@ -7,6 +8,8 @@ export type ErrorCode =
   | "PAYLOAD_TOO_LARGE"
   | "UNSUPPORTED_MEDIA_TYPE"
   | "UNKNOWN_SKILL"
+  | "UNKNOWN_DEVELOPER"
+  | "SKILL_MISMATCH"
   | "INTERNAL_ERROR";
 
 export class ApiError extends Error {
@@ -27,6 +30,13 @@ const bodyParserErrors: Record<string, () => ApiError> = {
   "encoding.unsupported": () => new ApiError(415, "UNSUPPORTED_MEDIA_TYPE", "Request body encoding is not supported"),
 };
 
+function skillMismatch(error: pg.DatabaseError): ApiError {
+  const missingSkills = (error.detail ?? "").replace(/^missing_skills=/, "").split(",");
+  return new ApiError(422, "SKILL_MISMATCH", `The developer is missing required skills: ${missingSkills.join(", ")}`, {
+    missingSkills,
+  });
+}
+
 function bodyParserType(error: unknown): string | undefined {
   if (typeof error === "object" && error !== null && "type" in error && typeof error.type === "string") {
     return error.type;
@@ -39,6 +49,9 @@ function toApiError(error: unknown): ApiError {
   if (error instanceof z.ZodError) {
     const issues = error.issues.map((issue) => ({ path: issue.path.map(String).join("."), message: issue.message }));
     return new ApiError(400, "VALIDATION_ERROR", "Request is not valid", { issues });
+  }
+  if (error instanceof pg.DatabaseError && error.code === "23514" && error.constraint === "task_assignee_has_required_skills") {
+    return skillMismatch(error);
   }
   const fromBodyParser = bodyParserErrors[bodyParserType(error) ?? ""];
   if (fromBodyParser) return fromBodyParser();

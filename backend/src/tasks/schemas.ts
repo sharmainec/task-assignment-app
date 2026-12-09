@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { Id } from "../http.js";
+import { TASK_STATUSES } from "../types.js";
 
 const Title = z
   .string()
@@ -19,3 +20,13 @@ export const CreateTask = z
   .strict();
 
 export type CreateTaskInput = z.infer<typeof CreateTask>;
+
+export const UpdateTask = z
+  .object({
+    assigneeId: Id.nullable().optional(),
+    status: z.enum(TASK_STATUSES).optional(),
+  })
+  .strict()
+  .refine((input) => input.assigneeId !== undefined || input.status !== undefined, "Provide assigneeId, status or both");
+
+export type UpdateTaskInput = z.infer<typeof UpdateTask>;

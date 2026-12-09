@@ -1,7 +1,7 @@
-import type pg from "pg";
+import pg from "pg";
 import { ApiError } from "../errors.js";
 import type { Task } from "../types.js";
-import type { CreateTaskInput } from "./schemas.js";
+import type { CreateTaskInput, UpdateTaskInput } from "./schemas.js";
 
 type Queryable = pg.Pool | pg.PoolClient;
 
@@ -47,5 +47,32 @@ export async function createTask(client: pg.PoolClient, input: CreateTaskInput):
 
   const task = await findTask(client, id);
   if (!task) throw new Error(`Task ${id} was not found after it was created`);
+  return task;
+}
+
+export async function updateTask(client: pg.PoolClient, id: number, input: UpdateTaskInput): Promise<Task> {
+  const values: unknown[] = [id];
+  const changes = ["updated_at = now()"];
+  if (input.assigneeId !== undefined) {
+    values.push(input.assigneeId);
+    changes.push(`assignee_id = $${values.length}`);
+  }
+  if (input.status !== undefined) {
+    values.push(input.status);
+    changes.push(`status = $${values.length}`);
+  }
+
+  try {
+    const { rowCount } = await client.query(`UPDATE tasks SET ${changes.join(", ")} WHERE id = $1`, values);
+    if (rowCount === 0) throw new ApiError(404, "NOT_FOUND", `Task ${id} does not exist`);
+  } catch (error) {
+    if (error instanceof pg.DatabaseError && error.constraint === "tasks_assignee_id_fkey") {
+      throw new ApiError(422, "UNKNOWN_DEVELOPER", `Developer ${input.assigneeId} does not exist`);
+    }
+    throw error;
+  }
+
+  const task = await findTask(client, id);
+  if (!task) throw new Error(`Task ${id} was not found after it was updated`);
   return task;
 }

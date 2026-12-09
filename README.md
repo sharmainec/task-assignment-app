@@ -2,7 +2,7 @@
 
 A task assignment app built for the take-home test. Developers have skills, tasks require skills, and a task can only be assigned to a developer who has every skill it requires.
 
-The app is built one part at a time. Part 1, the PostgreSQL database, is complete. Part 2, the API, is in progress: tasks can be created and read, skills and developers can be read, and assigning tasks and changing their status follow. The React frontend (Part 3) comes next.
+The app is built one part at a time. Part 1, the PostgreSQL database, is complete. Part 2, the API, is in progress: every endpoint the brief asks for works, and running the API in Docker Compose follows. The React frontend (Part 3) comes next.
 
 ## Run the database, API and tests
 
@@ -226,13 +226,14 @@ To change the schema, add a new file named like `004_describe_the_change.sql`. N
 
 ## API
 
-The API serves JSON under `/api` on port 3000. The endpoint that assigns a task and changes its status is added later in Part 2.
+The API serves JSON under `/api` on port 3000.
 
 | Method and path | Returns |
 | --- | --- |
 | `POST /api/tasks` | Creates a task and returns it |
 | `GET /api/tasks` | Every task, oldest first |
 | `GET /api/tasks/:id` | One task with all its properties |
+| `PATCH /api/tasks/:id` | Assigns or unassigns the task, changes its status, or both, and returns the task |
 | `GET /api/skills` | Every skill |
 | `GET /api/skills/:id` | One skill and the developers who have it |
 | `GET /api/developers` | Every developer and their skills |
@@ -282,6 +283,37 @@ Any other field, including `assigneeId` and `status`, is rejected: a new task al
 ```
 
 `GET /api/tasks/:id` returns one task in the same shape, and `GET /api/tasks` returns a list of them.
+
+#### Assigning a task and changing its status
+
+```http
+PATCH /api/tasks/7
+Content-Type: application/json
+
+{ "assigneeId": 3, "status": "In Progress" }
+
+200 OK
+(the task, with its new assignee and status, and updatedAt set to now)
+```
+
+The body accepts `assigneeId`, `status`, or both, and at least one is required:
+
+- `assigneeId`: a developer id, or `null` to unassign. Leaving it out keeps the current assignee.
+- `status`: `To-do`, `In Progress` or `Done`, spelled exactly.
+
+Both changes are saved together or not at all. The developer must have every skill the task requires. The database checks this rule when the transaction commits (see [The skill rule](#the-skill-rule)), and the API turns a refusal into:
+
+```json
+{
+  "error": {
+    "code": "SKILL_MISMATCH",
+    "message": "The developer is missing required skills: Frontend",
+    "details": { "missingSkills": ["Frontend"] }
+  }
+}
+```
+
+A developer id that does not exist returns `UNKNOWN_DEVELOPER`.
 
 ### Skills
 
@@ -354,6 +386,8 @@ Clients should branch on `code`, which is stable. `message` is for people and ca
 | `PAYLOAD_TOO_LARGE` | 413 | The request body is larger than 100 KB |
 | `UNSUPPORTED_MEDIA_TYPE` | 415 | The body is not UTF-8, or uses a `Content-Encoding` the server cannot decode |
 | `UNKNOWN_SKILL` | 422 | A skill id in the body does not exist. `details.skillIds` lists the missing ids |
+| `UNKNOWN_DEVELOPER` | 422 | The `assigneeId` in the body does not exist |
+| `SKILL_MISMATCH` | 422 | The developer lacks a skill the task requires. `details.missingSkills` lists the missing skills by name |
 | `INTERNAL_ERROR` | 500 | Anything unexpected. The server logs the cause; the response never includes it |
 
 ### Health check
@@ -374,6 +408,7 @@ The tests use Vitest and run against a real PostgreSQL server, not a mock. Each 
 | `api/app.test.ts` | The health check, a failed query returning `INTERNAL_ERROR` without its cause, and the error response for an unknown route and for each kind of unreadable request body |
 | `api/skills.test.ts` | Listing skills, one skill with its developers, a missing skill, and each kind of invalid id |
 | `api/tasks-create-read.test.ts` | Creating a task, each kind of invalid body, unknown skills, rollback, connection reuse after failures, and reading one task or all tasks |
+| `api/tasks-update.test.ts` | Assigning, unassigning, refusing an unqualified or unknown developer, each status, both changes together, invalid bodies, a skill removed by another connection before the assignment commits, two assignments to one developer at once, and a database whose default isolation level is `REPEATABLE READ` |
 | `api/developers.test.ts` | Listing developers with their skills, one developer with their tasks, a missing developer, and an invalid id |
 
 The API tests call the Express app in memory with Supertest. The app uses a connection pool for the test file's own database.
@@ -397,11 +432,13 @@ The tests read `DATABASE_URL` from `backend/.env`, connect to the `postgres` dat
 - **Each resource has a `routes.ts` and a `queries.ts`.** `routes.ts` parses the request, calls a query and sends the response. `queries.ts` holds the SQL. There is no service layer between them, because a service would only pass calls through. A task service arrives in Part 5, when creating a task first asks the LLM for its skills.
 - **Related rows come back as JSON from PostgreSQL.** Each list query nests a developer's skills, or a skill's developers, with `json_agg` in a subquery, so one request is one query, not one query per row. A developer or skill with nothing related gets `[]`.
 - **Every write runs in one transaction at `READ COMMITTED`.** `withTransaction` opens the transaction with the isolation level named explicitly, so a different default on the server cannot turn off the skill rule's checks. Creating a task inserts the task and its skills together, so a failure leaves nothing behind. The connection always goes back to the pool, and a connection whose rollback fails is closed instead of reused.
+- **The database decides the skill rule, and the API reports its decision.** The API does not check skills before it writes. A check in TypeScript would repeat the rule, and it could not see a change another transaction makes between that check and the commit. Instead the API maps the database's refusal (SQLSTATE `23514`, constraint `task_assignee_has_required_skills`) to `SKILL_MISMATCH`, with the missing skills read from the error's detail. A test removes Alice's skill from another connection while her assignment waits to commit, and the API still answers `SKILL_MISMATCH`.
+- **A status change does not write the assignee column.** `PATCH` updates only the columns in the body. The skill rule's trigger fires whenever `assignee_id` is written, even with the same value, and its check locks the developer row. Leaving the column out means a status change never waits on that lock.
 - **Unknown skills are found in the same statement that links them.** The insert into `task_skills` selects only skills that exist and returns their ids, so the API can name every missing id without a separate query. The foreign key still guarantees that no link to a missing skill is stored.
 - **The API checks the title before the database does.** Zod rejects a blank or too-long title with a message about the field, and the database check stays as the final guard. Zod treats more characters as spaces than PostgreSQL does, never fewer: PostgreSQL counts U+0085 (next line) as a space and JavaScript's `trim` does not, so the title rule names it explicitly. A title PostgreSQL would reject can therefore never reach it.
 - **The app receives its connection pool.** `createApp(pool)` does not create a pool itself, so each test file gives the app a pool for its own throwaway database, and only `server.ts` reads the real configuration.
 - **The configuration is checked at startup.** A missing `DATABASE_URL` or an invalid `PORT` stops the server with a message naming the variable, instead of failing on the first request.
-- **The API sets `updated_at`, not the database.** The API in Part 2 will set `updated_at` on every update. Until then, no code changes `updated_at` after the insert.
+- **The API sets `updated_at`, not the database.** Every `PATCH` sets `updated_at = now()`, the time its transaction started. A database trigger could do the same, but the API is the only writer, and keeping it in the `UPDATE` keeps the behaviour visible in one place.
 
 ## Dependencies
 
