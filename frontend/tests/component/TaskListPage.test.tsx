@@ -35,7 +35,7 @@ describe("task list page", () => {
 
     const table = await screen.findByRole("table", { name: "Tasks" });
     expect(within(table).getAllByRole("columnheader").map((header) => header.textContent)).toEqual([
-      "Title",
+      "Task Title",
       "Skills",
       "Status",
       "Assignee",

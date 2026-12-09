@@ -67,7 +67,7 @@ function TaskTable({ tasks }: { tasks: Task[] }) {
         <table className={styles.table} role="table" aria-labelledby="tasks-heading">
           <thead className={styles.head}>
             <tr role="row">
-              <th role="columnheader" scope="col">Title</th>
+              <th role="columnheader" scope="col">Task Title</th>
               <th role="columnheader" scope="col">Skills</th>
               <th role="columnheader" scope="col">Status</th>
               <th role="columnheader" scope="col">Assignee</th>
