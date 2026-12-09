@@ -84,8 +84,9 @@ for (const width of [320, 375]) {
     await page.setViewportSize({ width, height: 800 });
     await page.goto("/");
 
-    const cells = await row(page, titles.homepage).getByRole("cell").all();
-    expect(cells).toHaveLength(4);
+    const cellLocator = row(page, titles.homepage).getByRole("cell");
+    await expect(cellLocator).toHaveCount(4);
+    const cells = await cellLocator.all();
     const boxes = [];
     for (const cell of cells) {
       await expect(cell).toBeVisible();

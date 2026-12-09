@@ -28,12 +28,19 @@ test.beforeEach(async () => {
   await resetData();
 });
 
-test("offers only developers with every required skill", async ({ page, request }) => {
-  await createFrontendTask(request);
-  await page.goto("/");
+for (const [required, expected] of [
+  [["Frontend"], ["Alice", "Carol"]],
+  [["Backend"], ["Bob", "Carol", "Dave"]],
+  [["Frontend", "Backend"], ["Carol"]],
+] as const) {
+  test(`offers only developers with every required skill: ${required.join(" and ")}`, async ({ page, request }) => {
+    const skills = await idsByName(request, "/api/skills");
+    await createTask(request, title, required.map((name) => skills.get(name)!));
+    await page.goto("/");
 
-  await expect(controls(page).assignee.getByRole("option")).toHaveText(["Unassigned", "Alice", "Carol"]);
-});
+    await expect(controls(page).assignee.getByRole("option")).toHaveText(["Unassigned", ...expected]);
+  });
+}
 
 test("a status change and an assignment are saved and survive a reload", async ({ page, request }) => {
   const id = await createFrontendTask(request);
