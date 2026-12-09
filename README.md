@@ -2,7 +2,7 @@
 
 A task assignment app built for the take-home test. Developers have skills, tasks require skills, and a task can only be assigned to a developer who has every skill it requires.
 
-The app is built one part at a time. Part 1, the PostgreSQL database, is complete. Part 2, the API, is complete: every endpoint the brief asks for works, and Docker Compose runs the API and the database together. The React frontend (Part 3) comes next.
+The app is built one part at a time. Part 1, the PostgreSQL database, is complete. Part 2, the API, is complete: every endpoint the brief asks for works, and Docker Compose runs the API and the database together. Part 3, the React frontend, is in progress: the app shell and its routes are in place, and the pages follow.
 
 ## Contents
 
@@ -83,6 +83,27 @@ For development, run PostgreSQL in Docker and the API on your machine, so it res
 
 To check the types, run `npm run typecheck` in `backend`. To lint, run `npm run lint`. To run the compiled JavaScript without Docker, run `npm run build`, then `npm start`, which runs `backend/dist`.
 
+### Run the frontend
+
+The frontend is a React single-page app in `frontend`. It needs Node.js 22.22.2 or later.
+
+1. Install its dependencies.
+
+   ```bash
+   cd frontend
+   npm ci
+   ```
+
+2. Start the development server.
+
+   ```bash
+   npm run dev
+   ```
+
+   It prints a local URL, `http://localhost:5173` by default. The server forwards every request under `/api` to the API at `http://localhost:3000`, so start the API first, either in Docker or with `npm run dev` in `backend`. To forward to another address, set `API_PROXY_TARGET`, for example `API_PROXY_TARGET=http://localhost:3010 npm run dev`.
+
+In `frontend`, `npm test` runs the component tests, `npm run lint` and `npm run typecheck` check the code, and `npm run build` writes the production files to `frontend/dist`.
+
 ## System design
 
 Docker Compose runs two containers. `db` runs PostgreSQL 16, and `api` runs the Express 5 server on Node.js 22. The React frontend joins them in Part 3.
@@ -119,7 +140,15 @@ backend/
   src/db/pool.ts            creates the connection pool
   tests/                    Vitest tests that run against PostgreSQL
   eslint.config.js          lint rules: typescript-eslint's type-aware recommended set
-frontend/                   empty until Part 3, the React app
+frontend/
+  index.html                the page that loads the app
+  vite.config.ts            the dev server, its /api proxy, and the test settings
+  src/main.tsx              entry point: mounts the app inside the router
+  src/App.tsx               the routes: / (task list), /tasks/new (create task), and a not found page
+  src/ui/                   AppLayout: skip link, header, navigation, and the main area
+  src/tasks/                the task pages
+  src/styles/               tokens.css (colours, spacing, type) and global.css
+  tests/component/          Vitest and Testing Library tests that use the app as a user does
 ```
 
 ## Database design
@@ -457,6 +486,12 @@ The API tests call the Express app in memory with Supertest. The app uses a conn
 
 The tests read `DATABASE_URL` from `backend/.env`, connect to the `postgres` database on the same server, and create their databases there. To use a different server, set `TEST_DATABASE_ADMIN_URL` to a connection URL for its `postgres` database.
 
+The frontend's tests live in `frontend/tests`. Component tests render the app in a simulated browser with Vitest and jsdom, then find elements by role and label, as a screen reader would.
+
+| File | Covers |
+| --- | --- |
+| `component/App.test.tsx` | Each route, the navigation links and which one is current, the not found page, and the skip link |
+
 ## Design decisions
 
 - **Plain SQL with `pg`, no ORM.** The skill rule needs triggers and row locks, and Part 4 needs recursive queries for subtasks. Both are clearer in SQL, and every query stays visible.
@@ -483,9 +518,13 @@ The tests read `DATABASE_URL` from `backend/.env`, connect to the `postgres` dat
 - **The configuration is checked at startup.** A missing `DATABASE_URL` or an invalid `PORT` stops the server with a message naming the variable, instead of failing on the first request.
 - **The API container applies migrations when it starts.** Its command runs the migration runner, then replaces itself with the server (`exec`), so Docker's stop signal reaches Node and the server shuts down at once. The runner skips migrations already applied and takes an advisory lock, so a restart or a second container is safe. A separate migration container would add a service for no benefit at this size.
 - **The API image is built in two stages.** The first installs every dependency and compiles TypeScript. The second installs production dependencies only, copies the compiled JavaScript and the migrations, and runs as the unprivileged `node` user.
+- **The frontend calls the API on its own address.** Every request goes to a relative `/api` path. The Vite dev server forwards those paths to the backend, so the API needs no CORS headers and no backend address is built into the frontend's files.
+- **Plain CSS with CSS Modules and design tokens.** Each component has a `.module.css` file whose class names Vite makes unique, and `tokens.css` holds the colours, spacing, type sizes and focus ring as CSS custom properties. Vite supports this with no extra package, and the app is small enough that a CSS framework would add more than it saves.
 - **The API sets `updated_at`, not the database.** Every `PATCH` sets `updated_at = now()`, the time its transaction started. A database trigger could do the same, but the API is the only writer, and keeping it in the `UPDATE` keeps the behaviour visible in one place.
 
 ## Dependencies
+
+### Backend
 
 | Package | Why |
 | --- | --- |
@@ -500,3 +539,15 @@ The tests read `DATABASE_URL` from `backend/.env`, connect to the `postgres` dat
 | `vite` | `vitest.config.ts` imports `loadEnv` from it to read `backend/.env`. Vitest also needs it as a peer dependency, and listing it pins the version that the config imports. |
 | `supertest` | Sends HTTP requests to the Express app in tests without starting a server on a port. |
 | `@types/node`, `@types/pg`, `@types/express`, `@types/supertest` | Type definitions for those packages. |
+
+### Frontend
+
+| Package | Why |
+| --- | --- |
+| `react`, `react-dom` | The brief asks for React. |
+| `react-router` | Gives each page its own URL, so the Back button, links, and a reload work as expected. |
+| `vite`, `@vitejs/plugin-react` | Development server and production build. The dev server forwards `/api` to the backend, so the browser talks to one address and the API needs no CORS headers. |
+| `typescript`, `@types/react`, `@types/react-dom`, `@types/node` | Static types, with the same strict settings as the backend. Pinned to 6.0 for `typescript-eslint`. |
+| `eslint`, `typescript-eslint`, `eslint-plugin-react-hooks` | The backend's type-aware lint rules, plus the rules of hooks, which catch a hook called conditionally or reading stale values. |
+| `vitest`, `jsdom` | Runs the component tests in a simulated browser. |
+| `@testing-library/react`, `@testing-library/dom`, `@testing-library/user-event`, `@testing-library/jest-dom` | Find elements by their role and label, act as a user does with clicks and key presses, and assert on what the user sees. |
