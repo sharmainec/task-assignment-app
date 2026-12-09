@@ -4,8 +4,23 @@ A task assignment app built for the take-home test. Developers have skills, task
 
 The app is built one part at a time. Part 1, the PostgreSQL database, is complete. Part 2, the API, is complete: every endpoint the brief asks for works. Part 3, the React frontend, is complete: the task list shows every task with its skills, its status and assignee can be changed from the list, and the Create task page adds tasks with optional skills. Docker Compose runs the frontend, the API and the database together.
 
+## Screenshots
+
+The task list. The Assignee dropdown offers only developers who have every skill the task requires.
+
+![The task list with three tasks, each showing its title, skills, a Status dropdown and an Assignee dropdown](docs/screenshots/task-list.png)
+
+The Create task page. Skills are optional, and a new task starts unassigned.
+
+![The Create task page with a title filled in and the Backend skill ticked](docs/screenshots/create-task.png)
+
+On a phone, each task is a card.
+
+<img src="docs/screenshots/task-list-phone.png" alt="The task list on a 375 pixel wide screen, with each task shown as a card" width="300">
+
 ## Contents
 
+- [Screenshots](#screenshots)
 - [Run the app with Docker Compose](#run-the-app-with-docker-compose)
 - [Develop and test without the API container](#develop-and-test-without-the-api-container)
 - [System design](#system-design)
@@ -135,6 +150,7 @@ The API does not repeat these rules in TypeScript. When the database refuses a w
 
 ```
 docker-compose.yml          PostgreSQL 16, the API, and the web container
+docs/screenshots/           the screenshots in this README
 backend/Dockerfile          builds the API image: compiles TypeScript, then keeps production dependencies only
 backend/
   migrations/               numbered SQL migrations, applied in file name order
