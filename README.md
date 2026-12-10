@@ -83,7 +83,7 @@ flowchart TB
 
 | Container | Image | Port on your machine | Reachable from |
 | --- | --- | --- | --- |
-| `web` | built from `frontend/Dockerfile` on `nginx:1.29-alpine` | 8080 | the network |
+| `web` | built from `frontend/Dockerfile` on `nginx:1.29-alpine` | 8080 | this machine only, unless you open it to the network |
 | `api` | built from `backend/Dockerfile` on `node:22-alpine` | 3000 | this machine only |
 | `db` | `postgres:16-alpine` | 5432 | this machine only |
 
@@ -111,7 +111,9 @@ Migrations need no command of their own. The API container runs them every time 
 
 ### Data and ports
 
-The data lives in the `db-data` volume, so it survives `docker compose down` and a restart. `docker compose down -v` deletes it. The database and the API listen on `127.0.0.1` only, so other machines on the network cannot reach them. The app on port 8080 stays open to the network, so you can try it from another device. If port 8080, 3000 or 5432 is taken, set `WEB_PORT`, `API_PORT` or `POSTGRES_PORT` in a `.env` file in the repository root.
+The data lives in the `db-data` volume, so it survives `docker compose down` and a restart. `docker compose down -v` deletes it. All three containers listen on `127.0.0.1` only, so other machines on the network cannot reach them. The API has no sign-in, and every save without skills uses the Gemini quota, so the app stays private by default. To try the app from another device on your network, set `WEB_BIND_ADDRESS=0.0.0.0` in `.env` and start again. Then anyone on that network can create tasks and use the quota.
+
+If port 8080, 3000 or 5432 is taken, set `WEB_PORT`, `API_PORT` or `POSTGRES_PORT` in `.env`. The database user, password and name default to `taskapp`. To change them, set `POSTGRES_USER`, `POSTGRES_PASSWORD` and `POSTGRES_DB` in `.env` before the first start, because PostgreSQL reads them only when it creates the `db-data` volume. Any characters work, except that Compose reads `$` as the start of a variable, so write a `$` as `$$`.
 
 To start again with an empty database, delete the volume. **This deletes every task permanently.** The next start creates the tables and the seed data again.
 
