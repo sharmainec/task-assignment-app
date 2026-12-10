@@ -221,6 +221,7 @@ erDiagram
 		timestamptz created_at
 		timestamptz updated_at
 	}
+		varchar description
 	developer_skills {
 		integer developer_id PK, FK
 		integer skill_id PK, FK
@@ -228,6 +229,7 @@ erDiagram
 	task_skills {
 		integer task_id PK, FK
 		integer skill_id PK, FK
+		skill_source skill_source
 	}
 ```
 
@@ -244,11 +246,13 @@ The tables map to the brief as follows:
 
 - Developer names and skill names are unique.
 - Developer names are at most 100 characters, skill names at most 50, and task titles at most 500.
-- Names and titles must contain at least one character that is not whitespace. The database rejects an empty string, spaces only, or tabs only.
+- Names, titles and skill descriptions must contain at least one character that is not whitespace. The database rejects an empty string, spaces only, or tabs only. A skill's description may be NULL.
 - Each join table has a composite primary key, so a developer cannot hold the same skill twice, and a task cannot require the same skill twice.
 - A subtask's id must be greater than its parent's id: `CHECK (parent_id < id)`. A task therefore cannot be its own parent, and the parent links cannot form a loop, because following them always reaches smaller ids and ends at a root task. Ids come from a sequence, so a parent is always numbered before the subtasks inserted after it.
 - Indexes on `developer_skills(skill_id)`, `task_skills(skill_id)`, `tasks(assignee_id)`, and `tasks(parent_id)` serve the reverse lookups. The composite primary keys serve lookups by developer and by task.
 
+- `skill_source` records where a task's required skills came from: `user` when the person creating the task chose them, `llm` when the backend identified them from the title. It defaults to `user`, so tasks created before migration `006` keep `user`.
+- A skill can have a `description`, at most 300 characters. Migration `006` describes Frontend and Backend. Skill identification sends the descriptions to the LLM so it knows what each skill means. A skill without a description is sent by name only.
 ### What happens on delete
 
 | Deleted row | Effect |
@@ -367,7 +371,7 @@ Like the skill rule, both triggers require `READ COMMITTED` and fail with SQLSTA
 - It holds a PostgreSQL advisory lock while it runs, so two runners cannot apply the same migration at once.
 - It refuses to run when an applied migration was edited or deleted, when two files share a number, when a new file is numbered before one that is already applied, or when a file name does not look like `001_lowercase_words.sql`.
 
-To change the schema, add a new file named like `006_describe_the_change.sql`. Never edit a migration that is already on `main`.
+To change the schema, add a new file named like `007_describe_the_change.sql`. Never edit a migration that is already on `main`.
 
 ## API
 
@@ -612,9 +616,9 @@ The tests use Vitest and run against a real PostgreSQL server, not a mock. Each 
 
 | File | Covers |
 | --- | --- |
-| `schema.test.ts` | Tables, keys, foreign keys, constraints, the status enum, delete behaviour, timestamps, indexes, and the behaviour left to the application, such as explicit ids that must number a parent first |
-| `seed.test.ts` | The seeded developers and skills, and running the seed a second time |
-| `migrate.test.ts` | Order, rollback on failure, each refusal, two runners at once, and upgrading a database that has tasks from migration `004` to `005` |
+| `schema.test.ts` | Tables, keys, foreign keys, constraints, the status and skill source enums, skill descriptions, delete behaviour, timestamps, indexes, and the behaviour left to the application, such as explicit ids that must number a parent first |
+| `seed.test.ts` | The seeded developers and skills, the skills' descriptions, and running the seed a second time |
+| `migrate.test.ts` | Order, rollback on failure, each refusal, two runners at once, and upgrading a database that has tasks from migration `004` to `005` and from `005` to `006` |
 | `assignee-skills.test.ts` | Each path of the skill rule, commit-time checking, two-connection races, and the refusal at other isolation levels |
 | `subtasks.test.ts` | Parent links three levels deep, a missing parent, a task as its own parent, a loop, deleting a subtree, the skill rule on a subtask, completing a task at every depth, reopening or adding a subtask under a Done task, each race in both orders, two subtasks changing at once, and the refusal at other isolation levels |
 | `config.test.ts` | Reading `DATABASE_URL` and `PORT`, and the startup error when they are missing or invalid |
