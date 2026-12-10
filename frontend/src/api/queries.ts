@@ -33,7 +33,9 @@ export function useCreateTask() {
     mutationFn: (body: CreateTaskBody) => request<TaskTree>("/api/tasks", { method: "POST", body }),
     onSuccess: async (created) => {
       await queryClient.cancelQueries({ queryKey: ["tasks"] });
-      queryClient.setQueryData<Task[]>(["tasks"], (tasks) => tasks && [...tasks, ...flatten(created)]);
+      const added = flatten(created);
+      const addedIds = new Set(added.map((task) => task.id));
+      queryClient.setQueryData<Task[]>(["tasks"], (tasks) => tasks && [...tasks.filter((task) => !addedIds.has(task.id)), ...added]);
       void queryClient.invalidateQueries({ queryKey: ["tasks"] });
     },
     onError: (error) => {
