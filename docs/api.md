@@ -124,7 +124,7 @@ Subtasks can only be added when their tree is created. No endpoint adds a subtas
 
 ### Skills identified automatically
 
-The backend finds every task in the request that has no skills, at any depth, and sends their titles to the LLM in one call (calls of at most 25 titles for larger trees). The answer can only name skills that exist in the database. Each task gets its own answer, and `skillSource` becomes `llm`. Tasks sent with skills keep them and are never sent to the LLM. Only titles are sent.
+The backend finds every task in the request that has no skills, at any depth, and sends their titles to the LLM, in one call for every 25 titles. The answer can only name skills that exist in the database. Each task gets its own answer, and `skillSource` becomes `llm`. Tasks sent with skills keep them and are never sent to the LLM. Only titles are sent.
 
 The call happens before the database transaction opens, so no database connection waits on the LLM. If the call fails, nothing in the request is saved, and the response says why:
 
@@ -146,7 +146,9 @@ The call happens before the database transaction opens, so no database connectio
 | `unavailable` | A network failure or a 5xx reply, twice |
 | `invalid_output` | An answer that is not one list of known skills per title, twice |
 
-The save is refused rather than stored without skills, because a task without skills can be assigned to anyone. Choosing skills always works, since it never needs the LLM.
+An answer of no skills is a valid result, not a failure. A title such as "Plan the launch party" needs neither Frontend nor Backend, so that task is saved with no skills and `skillSource` `llm`. The list shows "No skills" and "Identified automatically", and any developer can be assigned to it, because it requires no skill.
+
+A failure is different. When the LLM cannot answer, the save is refused rather than stored without skills, because the empty list would then be a guess that lets anyone be assigned. Choosing skills always works, since it never needs the LLM.
 
 ### Assigning a task and changing its status
 
