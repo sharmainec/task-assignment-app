@@ -190,6 +190,25 @@ describe("create task page", () => {
   });
 
   it.each([
+    ["a null issue", [null], "Request is not valid"],
+    ["an issue without a message", [{ path: "title" }], "Request is not valid"],
+    ["an issue whose message is not text", [{ path: "title", message: 5 }], "Request is not valid"],
+    ["an issue without a path", [{ message: "Too long" }], "Too long"],
+  ])("shows a message at the top of the form for %s", async (_name, issues, expected) => {
+    serve(() =>
+      HttpResponse.json({ error: { code: "VALIDATION_ERROR", message: "Request is not valid", details: { issues } } }, { status: 400 }),
+    );
+    const { user, title, save } = await openForm();
+
+    await user.type(title, "Looks fine");
+    await user.click(save);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(expected);
+    expect(title).not.toHaveAttribute("aria-invalid", "true");
+    expect(title).toHaveValue("Looks fine");
+  });
+
+  it.each([
     ["VALIDATION_ERROR", 400, { issues: "not a list" }],
     ["UNKNOWN_SKILL", 422, { skillIds: "not a list" }],
   ])("shows the API's message when %s details have an unexpected shape", async (code, status, details) => {
