@@ -147,6 +147,8 @@ frontend/
 
 The tests use Vitest and run against a real PostgreSQL server, not a mock. Each test file creates a database with a random name, applies the migrations with the runner, and drops the database at the end. `migrate.test.ts` creates a new database for each test instead, because each test applies its own set of migration files.
 
+GitHub Actions runs the backend and frontend lint, type checks, tests and builds on every pull request and every push to `main`, with PostgreSQL 16 as a service (`.github/workflows/ci.yml`). It needs no API key, because the tests use fake LLM answers. The Playwright tests run only on your machine.
+
 | File | Covers |
 | --- | --- |
 | `schema.test.ts` | Tables, keys, foreign keys, constraints, the status and skill source enums, skill descriptions, delete behaviour, timestamps, indexes, and the behaviour left to the application, such as explicit ids that must number a parent first |
