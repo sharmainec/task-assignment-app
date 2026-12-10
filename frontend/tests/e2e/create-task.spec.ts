@@ -28,7 +28,7 @@ test("creates a task with skills, lists it, and keeps it after a reload", async 
 
   await page.getByRole("textbox", { name: "Title" }).fill("  Build the responsive homepage  ");
   await page.getByRole("checkbox", { name: "Frontend" }).check();
-  await page.getByRole("button", { name: "Save task" }).click();
+  await page.getByRole("button", { name: "Save" }).click();
 
   await expect(page).toHaveURL("/");
   await expect(page.getByRole("status").filter({ hasText: "Task created" })).toHaveText("Task created: Build the responsive homepage");
@@ -57,7 +57,7 @@ test("a blank title is stopped in the browser with an accessible message", async
   const title = page.getByRole("textbox", { name: "Title" });
 
   await title.fill("   ");
-  await page.getByRole("button", { name: "Save task" }).click();
+  await page.getByRole("button", { name: "Save" }).click();
 
   await expect(title).toBeFocused();
   await expect(title).toHaveAccessibleDescription(/Enter a title\./);
@@ -101,7 +101,7 @@ test("a keyboard user can create a task, assign it and change its status", async
 
   await tabTo("New task");
   await page.keyboard.press("Enter");
-  await expect(page.getByRole("heading", { name: "Create task" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Create Task(s)" })).toBeVisible();
 
   await tabTo("Title", page.getByRole("textbox", { name: "Title" }));
   await page.keyboard.type("Build the responsive homepage");

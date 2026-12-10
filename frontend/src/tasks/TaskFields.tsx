@@ -1,11 +1,11 @@
 import { useId } from "react";
 import type { Skill } from "../api/types";
-import { TITLE_MAX_LENGTH, type DraftErrors, type TaskDraft } from "./taskDraft";
+import { TITLE_MAX_LENGTH, type DraftErrors, type DraftField, type TaskDraft } from "./taskDraft";
 import styles from "./CreateTaskPage.module.css";
 
 type Props = {
   value: TaskDraft;
-  onChange: (draft: TaskDraft) => void;
+  onChange: (draft: TaskDraft, field: DraftField) => void;
   errors: DraftErrors;
   skills: Skill[] | undefined;
   skillsFailed: boolean;
@@ -22,7 +22,7 @@ export function TaskFields({ value, onChange, errors, skills, skillsFailed, onRe
 
   function toggleSkill(skillId: number, checked: boolean) {
     const skillIds = checked ? [...value.skillIds, skillId] : value.skillIds.filter((each) => each !== skillId);
-    onChange({ ...value, skillIds });
+    onChange({ ...value, skillIds }, "skills");
   }
 
   return (
@@ -37,7 +37,7 @@ export function TaskFields({ value, onChange, errors, skills, skillsFailed, onRe
           type="text"
           autoComplete="off"
           value={value.title}
-          onChange={(event) => onChange({ ...value, title: event.target.value })}
+          onChange={(event) => onChange({ ...value, title: event.target.value }, "title")}
           aria-invalid={errors.title !== undefined}
           aria-describedby={errors.title ? `${titleErrorId} ${titleHintId}` : titleHintId}
         />

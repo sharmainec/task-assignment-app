@@ -1,6 +1,6 @@
 import { QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError, request } from "./client";
-import type { CreateTaskBody, Developer, Skill, Task, TaskChange } from "./types";
+import type { CreateTaskBody, Developer, Skill, Task, TaskChange, TaskTree } from "./types";
 
 export function createQueryClient(): QueryClient {
   return new QueryClient({
@@ -23,13 +23,17 @@ export function useSkills() {
   return useQuery({ queryKey: ["skills"], queryFn: () => request<Skill[]>("/api/skills") });
 }
 
+function flatten({ subtasks, ...task }: TaskTree): Task[] {
+  return [task, ...subtasks.flatMap(flatten)];
+}
+
 export function useCreateTask() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (body: CreateTaskBody) => request<Task>("/api/tasks", { method: "POST", body }),
+    mutationFn: (body: CreateTaskBody) => request<TaskTree>("/api/tasks", { method: "POST", body }),
     onSuccess: async (created) => {
       await queryClient.cancelQueries({ queryKey: ["tasks"] });
-      queryClient.setQueryData<Task[]>(["tasks"], (tasks) => tasks && [...tasks, created]);
+      queryClient.setQueryData<Task[]>(["tasks"], (tasks) => tasks && [...tasks, ...flatten(created)]);
       void queryClient.invalidateQueries({ queryKey: ["tasks"] });
     },
     onError: (error) => {

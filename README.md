@@ -2,21 +2,21 @@
 
 A task assignment app built for the take-home test. Developers have skills, tasks require skills, and a task can only be assigned to a developer who has every skill it requires.
 
-The app is built one part at a time. Part 1, the PostgreSQL database, is complete. Part 2, the API, is complete: every endpoint the brief asks for works. Part 3, the React frontend, is complete: the task list shows every task with its skills, its status and assignee can be changed from the list, and the Create task page adds tasks with optional skills. Docker Compose runs the frontend, the API and the database together.
+The app is built one part at a time. Part 1, the PostgreSQL database, is complete. Part 2, the API, is complete: every endpoint the brief asks for works. Part 3, the React frontend, is complete: the task list shows every task with its skills, its status and assignee can be changed from the list, and the Create Task(s) page adds tasks with optional skills. Docker Compose runs the frontend, the API and the database together.
 
 ## Screenshots
 
-The task list. The Assignee dropdown offers only developers who have every skill the task requires.
+The task list. Each subtask appears under its parent, indented one step per level, with its own status and assignee. The Assignee dropdown offers only developers who have every skill the task requires.
 
-![The task list with three tasks, each showing its title, skills, a Status dropdown and an Assignee dropdown](docs/screenshots/task-list.png)
+![The task list with three tasks and their subtasks, each row showing a title, skills, a Status dropdown and an Assignee dropdown, with subtasks indented under their parents](docs/screenshots/task-list.png)
 
-The Create task page. Skills are optional, and a new task starts unassigned.
+The Create Task(s) page, laid out like the brief's wireframe. Each box has an Add Subtask button, subtasks nest to any depth up to 10 levels, and one Save button sends the whole tree. Skills are optional, and every new task starts unassigned.
 
-![The Create task page with a title filled in and the Backend skill ticked](docs/screenshots/create-task.png)
+![The Create Task(s) page with Task 1 and nested boxes numbered Subtask 1.1, 1.1.1, 1.1.2 and 1.2, each with a title, skill checkboxes, Add Subtask and Remove buttons](docs/screenshots/create-task.png)
 
-On a phone, each task is a card.
+On a phone, each task is a card, and subtask cards are indented.
 
-<img src="docs/screenshots/task-list-phone.png" alt="The task list on a 375 pixel wide screen, with each task shown as a card" width="300">
+<img src="docs/screenshots/task-list-phone.png" alt="The task list on a 375 pixel wide screen, with each task shown as a card and subtask cards indented under their parents" width="300">
 
 ## Contents
 
@@ -181,7 +181,8 @@ frontend/
   src/ui/                   AppLayout (with the screen reader announcements), and small display parts: skill chips, loading, empty and error states
   src/tasks/                the task pages; TaskRow.tsx (the status and assignee dropdowns); eligibility.ts (who may be assigned);
                             taskTree.ts (the list's order, with each subtask under its parent);
-                            TaskFields.tsx (a task's title and skills); taskDraft.ts (the title rules and the request body)
+                            TaskFields.tsx (a task's title and skills); TaskDraftEditor.tsx (one box of the create form,
+                            which renders its own subtasks); taskDraft.ts (the draft tree, the title rules and the request body)
   src/styles/               tokens.css (colours, spacing, type) and global.css
   tests/unit/               tests for code without React, such as the API client
   tests/component/          Vitest and Testing Library tests that use the app as a user does, with MSW faking the API
@@ -632,11 +633,11 @@ The frontend's tests live in `frontend/tests`. Unit and component tests run with
 | `unit/client.test.ts` | The API client: a successful reply, the API's error body, a proxy's 502, an HTML error page, an unexpected JSON body, and a request that gets no reply |
 | `unit/eligibility.test.ts` | Who may be assigned: only developers with every required skill, everyone for a task without skills, skills matched by id, and the current assignee always kept |
 | `unit/taskTree.test.ts` | The list order: each subtask after its parent at every depth, siblings kept in API order, and a subtask whose parent is missing shown as a root task |
-| `unit/taskDraft.test.ts` | The title rules: blank titles, including U+0085, the 500-character limit after trimming, the NUL character, and the trimmed request body |
+| `unit/taskDraft.test.ts` | The title rules: blank titles, including U+0085, the 500-character limit after trimming, and the NUL character; the nested, trimmed request body; adding, changing and removing drafts at any depth; checking every title in the tree; and following an API error path to the right draft |
 | `component/App.test.tsx` | Each route, the navigation links and which one is current, the not found page, and the skip link |
 | `component/TaskListPage.test.tsx` | Each task's title, skills, status and assignee in API order, subtasks under their parents with their depth and the hidden "subtask of" text, the task count, and the loading, empty and error states, including Try again and an unreachable server |
 | `component/TaskUpdates.test.tsx` | The assignee options per task, the exact `PATCH` body for a status change, an assignment and an unassignment, the dropdowns while a save runs, each refusal message, including unfinished subtasks and a Done parent, the reloads after a refusal, a save on one row that must not stop a reload started by another, and a failed developer list |
-| `component/CreateTaskPage.test.tsx` | The skills offered, the exact `POST` body with and without skills, the title checks and where focus goes, one request for repeated submits, the API's validation and unknown skill errors, error details in an unexpected shape, an unreachable server, a failed skills load, and the one-time created message, announced through a region that was on the page before the save |
+| `component/CreateTaskPage.test.tsx` | The wireframe's heading, boxes and buttons; adding nested subtasks with focus on each new title and the exact nested `POST` body; removing a subtask with its subtasks, the renumbering and where focus goes; checking every subtask's title; an API error on the subtask its path names, and one with no field; an unknown skill marked on the subtask that chose it; every subtask kept after a failed save; Add Subtask hidden at the 10th level; the skills offered, the exact `POST` body with and without skills, the title checks and where focus goes, one request for repeated submits, the API's validation and unknown skill errors, error details in an unexpected shape, an unreachable server, a failed skills load, and the one-time created message, announced through a region that was on the page before the save |
 | `e2e/task-list.spec.ts` | Tasks stored in PostgreSQL appear in the list and survive a reload, the empty state, no serious accessibility violations on desktop and on a phone, and the card layout at 320 and 375 pixels wide |
 | `e2e/task-updates.spec.ts` | Changes saved through the dropdowns survive a reload, only qualified developers are offered for a Frontend, a Backend and a Frontend and Backend task, a skill removed in SQL after the page loaded leads to a refusal and an updated list, and a keyboard-only status change keeps focus |
 | `e2e/create-task.spec.ts` | A task created in the form is stored with its skills and listed after a reload, a task without skills, a blank title stopped in the browser, no serious accessibility violations on desktop and on a phone, no sideways scrolling at 320 pixels, and a keyboard-only journey that creates a task, assigns it and changes its status |
@@ -678,8 +679,14 @@ The frontend's tests live in `frontend/tests`. Unit and component tests run with
 - **The list shows subtasks under their parents, in one table.** The API lists every task flat with its `parentId`, and the page puts each subtask right after its parent, indented one step per level. On a phone, each card is indented instead, up to three steps, so deep trees still fit at 320 pixels. Each subtask's title cell ends with the hidden text ", subtask of" and the parent's title, because indentation alone means nothing to a screen reader. Each subtask has its own status and assignee dropdowns, with the same rules as any task. A subtask whose parent is missing from the list is shown as a root task, so no task disappears.
 - **A change is shown as saved only after the API accepts it.** While a save runs, the dropdown shows the new value and ignores further changes, and a screen reader hears "Saving". The dropdown is marked `aria-disabled` rather than `disabled`, because a disabled element loses keyboard focus. When the API accepts the change, the row shows the task the API returned. When it refuses, the dropdown returns to the saved value and the reason appears under it.
 - **Screen reader messages go into regions that are already on the page.** Screen readers often stay silent when a live region appears with its text already inside. So each row keeps an empty status region and puts "Saving" into it, and the layout keeps one region for messages that outlive a page change. After a save, the create page writes "Task created" into the layout's region, then opens the task list. The layout clears the message after 7 seconds, so a screen reader user does not find it later.
+- **The create form is one recursive component.** `TaskDraftEditor` shows one task's fields and buttons, then renders itself for each subtask. The page keeps the whole tree in one piece of state, and pure functions in `taskDraft.ts` add, change and remove a draft by its key. Each draft gets a key from a counter when it is created, so React keeps each box's state when a sibling is removed. The counter is used instead of `crypto.randomUUID`, which browsers offer only on HTTPS and localhost, so the form also works when the app is opened by a LAN address.
+- **Labels follow the wireframe.** The heading is "Create Task(s)", each box has "Add Subtask", and the one submit button is "Save". Each box is a `fieldset` named after its number, such as "Subtask 1.2.1". The Add Subtask and Remove buttons carry the same number in hidden text, so a screen reader hears "Add Subtask to Subtask 1.2" instead of several identical buttons.
+- **Focus follows the change.** Add Subtask moves focus to the new subtask's title. Remove moves focus to the parent's Add Subtask button, because the removed box and its buttons no longer exist.
+- **Errors land on the box they belong to.** Errors are stored by draft key. The form checks every title before sending, marks each blank one, and moves focus to the first. An API error path such as `subtasks.1.subtasks.0.title` is followed through the tree to the box it names. An unknown skill is shown on each box that chose it. An error with no field, such as too many tasks, appears at the top of the form. A failed save keeps every box and everything typed.
+- **The form stops offering Add Subtask at the limits.** At the 10th level, and once the form holds 100 tasks, Add Subtask is hidden, so the form cannot build a tree the API would refuse.
+- **Deep trees fit a phone.** On a narrow screen, subtask boxes keep only a left border, and indentation stops after the third level. At 320 pixels wide, a tree 10 levels deep still fits without being cut off.
 - **The form checks the title with the API's rules before sending.** The title is trimmed, must contain a visible character, must be at most 500 characters, and must not contain a NUL character. The form also treats U+0085 as a space, as PostgreSQL does. The API checks the same rules, and its messages appear on the matching field if the two ever disagree.
-- **One submit sends one request.** The form records a save in progress before React redraws, so a double click or a second Enter cannot send a second `POST`. If the save fails, the form keeps the title and skills, so nothing typed is lost.
+- **One submit sends one request.** The form records a save in progress before React redraws, so a double click or a second Enter cannot send a second `POST`. If the save fails, the form keeps every title, skill and subtask, so nothing typed is lost.
 - **nginx looks up the API's address on each request.** nginx starts even when the API is down, and it finds the API again after the API container restarts with a new address. A connection to the API gives up after 3 seconds, so a request never waits for nginx's default of 60 seconds while the API is stopped.
 - **Every page URL returns the app.** nginx answers any path that is not a file with `index.html`, so a reload or a direct link to `/tasks/new` works. Files under `/assets/` have a content hash in their names, so the browser may cache them for a year. `index.html` is never cached, so a new build reaches the browser at once.
 - **An unreachable server has one message.** Through the dev server or nginx, a stopped API answers with a 502 or a 504 and an empty or HTML body, not a network failure. The client treats any reply that is not the API's JSON error format, and any request that gets no reply, as "Can't reach the server".
