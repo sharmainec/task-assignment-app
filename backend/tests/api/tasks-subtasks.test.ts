@@ -6,6 +6,7 @@ import { createApp } from "../../src/app.js";
 import { migrate } from "../../src/db/migrate.js";
 import { createPool } from "../../src/db/pool.js";
 import { createTestDatabase, type TestDatabase } from "../helpers/testDatabase.js";
+import { findsNoSkills } from "../helpers/classifiers.js";
 
 type TreeNode = { id: number; title: string; parentId: number | null; subtasks: TreeNode[] };
 type DraftNode = { title: string; skillIds?: (number | undefined)[]; subtasks?: DraftNode[] };
@@ -69,7 +70,7 @@ beforeAll(async () => {
   await migrate(client);
   await client.end();
   pool = createPool(testDatabase.url);
-  app = createApp(pool);
+  app = createApp(pool, { classify: findsNoSkills });
   ids = await idsByName();
 }, 30_000);
 
@@ -146,6 +147,19 @@ describe("POST /api/tasks with subtasks", () => {
   it("accepts 100 tasks in one request", async () => {
     await createTree({ title: "Root", subtasks: Array.from({ length: 99 }, (_, index) => ({ title: `Subtask ${index + 1}` })) });
     expect(await taskCount()).toBe(100);
+  });
+
+  it("accepts the largest tree the limits allow, with every title written as JSON escapes", async () => {
+    const title = "\\u5b57".repeat(500);
+    const task = `{"title":"${title}","skillIds":[${ids.Frontend},${ids.Backend}]}`;
+    const body = `{"title":"${title}","skillIds":[${ids.Frontend},${ids.Backend}],"subtasks":[${Array(99).fill(task).join(",")}]}`;
+    expect(Buffer.byteLength(body)).toBeGreaterThan(300_000);
+
+    const response = await request(app).post("/api/tasks").set("Content-Type", "application/json").send(body);
+
+    expect(response.status).toBe(201);
+    const { rows } = await pool.query<{ count: number }>("SELECT count(*)::int AS count FROM tasks WHERE title = $1", ["字".repeat(500)]);
+    expect(rows[0]!.count).toBe(100);
   });
 
   it.each([

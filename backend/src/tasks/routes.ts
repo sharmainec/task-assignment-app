@@ -3,15 +3,17 @@ import type pg from "pg";
 import { withTransaction } from "../db/transaction.js";
 import { ApiError } from "../errors.js";
 import { IdParams } from "../http.js";
-import { createTask, findTaskTree, listTasks, updateTask } from "./queries.js";
+import type { Classify } from "../llm/skills.js";
+import { findTaskTree, listTasks, updateTask } from "./queries.js";
 import { CreateTask, UpdateTask } from "./schemas.js";
+import { createTaskWithSkills } from "./service.js";
 
-export function tasksRouter(pool: pg.Pool): Router {
+export function tasksRouter(pool: pg.Pool, classify: Classify): Router {
   const router = Router();
 
   router.post("/", async (req, res) => {
     const input = CreateTask.parse(req.body);
-    const task = await withTransaction(pool, (client) => createTask(client, input));
+    const task = await createTaskWithSkills(pool, input, classify);
     res.status(201).location(`/api/tasks/${task.id}`).json(task);
   });
 

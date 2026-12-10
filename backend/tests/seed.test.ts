@@ -59,6 +59,14 @@ describe("seed migration", () => {
     expect(await count("developer_skills")).toBe(5);
   });
 
+  it("describes each seeded skill for skill identification", async () => {
+    const { rows } = await db.query<{ name: string; description: string | null }>("SELECT name, description FROM skills ORDER BY name");
+    expect(rows).toEqual([
+      { name: "Backend", description: expect.stringMatching(/^Server work: APIs, databases/) },
+      { name: "Frontend", description: expect.stringMatching(/^User interface work in the browser/) },
+    ]);
+  });
+
   it("leaves tasks empty", async () => {
     expect(await count("tasks")).toBe(0);
     expect(await count("task_skills")).toBe(0);

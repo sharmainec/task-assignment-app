@@ -7,6 +7,7 @@ import { createApp } from "../../src/app.js";
 import { migrate } from "../../src/db/migrate.js";
 import { createPool } from "../../src/db/pool.js";
 import { createTestDatabase, type TestDatabase } from "../helpers/testDatabase.js";
+import { findsNoSkills } from "../helpers/classifiers.js";
 
 const seedSql = await readFile(new URL("../../migrations/002_seed_developers_and_skills.sql", import.meta.url), "utf8");
 
@@ -58,7 +59,7 @@ beforeAll(async () => {
   await migrate(client);
   await client.end();
   pool = createPool(testDatabase.url);
-  app = createApp(pool);
+  app = createApp(pool, { classify: findsNoSkills });
   ids = await idsByName();
 }, 30_000);
 
@@ -296,7 +297,7 @@ describe("PATCH /api/tasks/:id with concurrent changes", () => {
         "SHOW default_transaction_isolation",
       );
       expect(rows[0]!.default_transaction_isolation).toBe("repeatable read");
-      const repeatableReadApp = createApp(repeatableReadPool);
+      const repeatableReadApp = createApp(repeatableReadPool, { classify: findsNoSkills });
       const task = await createTask("Homepage", ["Frontend"]);
 
       const assigned = await request(repeatableReadApp).patch(`/api/tasks/${task}`).send({ assigneeId: ids["Alice"] });

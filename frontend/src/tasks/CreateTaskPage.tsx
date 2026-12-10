@@ -115,7 +115,7 @@ export function CreateTaskPage() {
     }
     submitting.current = true;
     setProblem({ fields: {} });
-    announce("");
+    announce(allDrafts(draft).some((each) => each.skillIds.length === 0) ? "Saving and identifying skills…" : "");
     create.mutate(toCreateBody(draft), {
       onSuccess: (task) => {
         const label = createdLabel(task);

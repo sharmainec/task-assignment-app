@@ -119,7 +119,8 @@ describe("migrate", () => {
     );
     const before = (await db.query<{ id: number }>("SELECT id, title, status, assignee_id, created_at, updated_at FROM tasks ORDER BY id")).rows;
 
-    expect(await migrate(db, defaultMigrationsDir)).toEqual(["005_add_subtasks.sql"]);
+    await copyFile(join(defaultMigrationsDir, "005_add_subtasks.sql"), join(dir, "005_add_subtasks.sql"));
+    expect(await migrate(db, dir)).toEqual(["005_add_subtasks.sql"]);
 
     const after = await db.query<{ parent_id: number | null }>(
       "SELECT id, title, status, assignee_id, created_at, updated_at, parent_id FROM tasks ORDER BY id",
@@ -132,6 +133,32 @@ describe("migrate", () => {
       code: "23514",
       constraint: "subtask_reopen_requires_parent_not_done",
     });
+  });
+
+  it("adds skill sources and descriptions to a database already at migration 005, keeping its tasks and skills", async () => {
+    const earlier = (await readdir(defaultMigrationsDir)).filter((file) => file < "006");
+    for (const file of earlier) await copyFile(join(defaultMigrationsDir, file), join(dir, file));
+    await migrate(db, dir);
+    await db.query(`
+      INSERT INTO tasks (title) VALUES ('Old task with a skill'), ('Old task without skills');
+      INSERT INTO task_skills (task_id, skill_id)
+      SELECT t.id, s.id FROM tasks t, skills s WHERE t.title = 'Old task with a skill' AND s.name = 'Frontend';
+      INSERT INTO skills (name) VALUES ('Design');
+    `);
+    const tasksBefore = (await db.query("SELECT id, title, status, assignee_id, parent_id, created_at, updated_at FROM tasks ORDER BY id")).rows;
+    const skillsBefore = (await db.query<{ id: number; name: string }>("SELECT id, name FROM skills ORDER BY id")).rows;
+
+    expect(await migrate(db, defaultMigrationsDir)).toEqual(["006_add_skill_source_and_descriptions.sql"]);
+
+    const tasksAfter = await db.query(
+      "SELECT id, title, status, assignee_id, parent_id, created_at, updated_at, skill_source FROM tasks ORDER BY id",
+    );
+    expect(tasksAfter.rows).toEqual(tasksBefore.map((row) => ({ ...row, skill_source: "user" })));
+    expect((await db.query("SELECT 1 FROM task_skills")).rows).toHaveLength(1);
+    const skillsAfter = await db.query<{ id: number; name: string; described: boolean }>(
+      "SELECT id, name, description IS NOT NULL AS described FROM skills ORDER BY id",
+    );
+    expect(skillsAfter.rows).toEqual(skillsBefore.map((row) => ({ ...row, described: row.name !== "Design" })));
   });
 
   it("applies each migration once when two runners start at the same time", async () => {

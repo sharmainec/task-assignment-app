@@ -69,7 +69,7 @@ export function TaskRow({ task, depth, parent, developers }: Props) {
         </span>
       </td>
       <td role="cell" data-label="Skills">
-        <SkillChips skills={task.skills} />
+        <SkillChips skills={task.skills} identified={task.skillSource === "llm"} />
       </td>
       <td role="cell" data-label="Status">
         <div className={styles.field}>

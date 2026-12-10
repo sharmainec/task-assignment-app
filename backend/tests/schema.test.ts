@@ -398,6 +398,48 @@ describe("status enum and defaults", () => {
   });
 });
 
+describe("skill source and skill descriptions", () => {
+  it("defines exactly the two skill sources in order", async () => {
+    const values = await rows<{ source: string }>("SELECT unnest(enum_range(NULL::skill_source))::text AS source");
+    expect(values.map((row) => row.source)).toEqual(["user", "llm"]);
+  });
+
+  it("records a new task's skills as chosen by the user unless told otherwise", async () => {
+    const id = await insertTask("Chosen by default");
+    expect(await one("SELECT skill_source FROM tasks WHERE id = $1", [id])).toEqual({ skill_source: "user" });
+    const { id: identified } = await one<{ id: number }>(
+      "INSERT INTO tasks (title, skill_source) VALUES ('Identified', 'llm') RETURNING id",
+    );
+    expect(await one("SELECT skill_source FROM tasks WHERE id = $1", [identified])).toEqual({ skill_source: "llm" });
+  });
+
+  it("rejects unknown, wrongly cased and NULL skill sources", async () => {
+    for (const source of ["fallback", "LLM", ""]) {
+      await expectRejected("INSERT INTO tasks (title, skill_source) VALUES ('Bad source', $1)", [source], { code: "22P02" });
+    }
+    await expectRejected("INSERT INTO tasks (title, skill_source) VALUES ('No source', NULL)", [], {
+      code: "23502",
+      column: "skill_source",
+    });
+  });
+
+  it("allows a skill without a description", async () => {
+    const id = await insertSkill("Design");
+    expect(await one("SELECT description FROM skills WHERE id = $1", [id])).toEqual({ description: null });
+  });
+
+  it("rejects blank descriptions and descriptions over 300 characters", async () => {
+    for (const blank of ["", "   ", "\t\n"]) {
+      await expectRejected("INSERT INTO skills (name, description) VALUES ('Blank', $1)", [blank], {
+        code: "23514",
+        constraint: "skills_description_check",
+      });
+    }
+    await db.query("INSERT INTO skills (name, description) VALUES ('Longest', $1)", ["d".repeat(300)]);
+    await expectRejected("INSERT INTO skills (name, description) VALUES ('Too long', $1)", ["d".repeat(301)], { code: "22001" });
+  });
+});
+
 describe("delete behaviour", () => {
   it("deleting a developer removes their skill links and unassigns their tasks, keeping the tasks", async () => {
     const backend = await insertSkill("Backend");

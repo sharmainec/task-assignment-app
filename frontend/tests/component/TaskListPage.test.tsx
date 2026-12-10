@@ -63,6 +63,28 @@ describe("task list page", () => {
     expect(screen.getByText("4 tasks")).toBeInTheDocument();
   });
 
+  it("marks skills the backend identified, and only those", async () => {
+    server.use(
+      http.get("/api/tasks", () =>
+        HttpResponse.json([
+          task({ id: 1, title: "Build the login page", skills: [frontend], skillSource: "llm" }),
+          task({ id: 2, title: "Plan the launch party", skillSource: "llm" }),
+          task({ id: 3, title: "Add rate limiting", skills: [backend] }),
+        ]),
+      ),
+    );
+    renderApp("/");
+    await screen.findByRole("table", { name: "Tasks" });
+
+    const login = within(rowFor("Build the login page"));
+    expect(login.getByRole("listitem")).toHaveTextContent("Frontend");
+    expect(login.getByText("Identified automatically")).toBeInTheDocument();
+    const party = within(rowFor("Plan the launch party"));
+    expect(party.getByText("No skills")).toBeInTheDocument();
+    expect(party.getByText("Identified automatically")).toBeInTheDocument();
+    expect(within(rowFor("Add rate limiting")).queryByText("Identified automatically")).not.toBeInTheDocument();
+  });
+
   it("shows each subtask under its parent, indented, and tells screen readers whose subtask it is", async () => {
     server.use(
       http.get("/api/tasks", () =>

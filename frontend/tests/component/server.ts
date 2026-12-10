@@ -18,6 +18,7 @@ export function task(overrides: Partial<Task> & Pick<Task, "id" | "title">): Tas
     skills: [],
     assignee: null,
     parentId: null,
+    skillSource: "user",
     createdAt: "2026-12-09T10:00:00.000Z",
     updatedAt: "2026-12-09T10:00:00.000Z",
     ...overrides,
