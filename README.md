@@ -67,7 +67,7 @@ On Gemini's free tier, Google may use the text sent to improve its products, and
 
 ### Data and ports
 
-The data lives in the `db-data` volume, so it survives `docker compose down` and a restart. `docker compose down -v` deletes it. If port 8080, 3000 or 5432 is taken, set `WEB_PORT`, `API_PORT` or `POSTGRES_PORT` in a `.env` file in the repository root.
+The data lives in the `db-data` volume, so it survives `docker compose down` and a restart. `docker compose down -v` deletes it. The database and the API listen on `127.0.0.1` only, so other machines on the network cannot reach them. The app on port 8080 stays open to the network, so you can try it from another device. If port 8080, 3000 or 5432 is taken, set `WEB_PORT`, `API_PORT` or `POSTGRES_PORT` in a `.env` file in the repository root.
 
 ## Develop and test without the API container
 
