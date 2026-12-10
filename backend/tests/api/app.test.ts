@@ -91,13 +91,16 @@ describe("error responses", () => {
     expect(response.body.error.code).toBe("VALIDATION_ERROR");
   });
 
-  it("returns PAYLOAD_TOO_LARGE for a body over 100 KB", async () => {
+  it("returns PAYLOAD_TOO_LARGE for a body over 512 KB", async () => {
     const response = await request(app)
       .post("/api/unknown")
-      .send({ title: "x".repeat(101 * 1024) });
+      .send({ title: "x".repeat(513 * 1024) });
 
     expect(response.status).toBe(413);
-    expect(response.body.error.code).toBe("PAYLOAD_TOO_LARGE");
+    expect(response.body.error).toEqual({
+      code: "PAYLOAD_TOO_LARGE",
+      message: "The request is larger than 512 KB, more than the largest task tree allowed",
+    });
   });
 
   it("returns UNSUPPORTED_MEDIA_TYPE for a charset other than UTF-8", async () => {

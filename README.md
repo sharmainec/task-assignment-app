@@ -463,7 +463,7 @@ The body accepts three fields:
 
 Any other field, including `assigneeId` and `status`, is rejected: every new task and subtask starts as an unassigned To-do task. A request saves the whole tree in one transaction. If any part is invalid, nothing is created.
 
-A request creates at most 100 tasks, counting subtasks, and nests subtasks at most 10 levels deep, counting the root task as level 1. A request past either limit returns `VALIDATION_ERROR`. These limits are assumptions, because the brief sets none. They keep one request small and quick to save.
+A request creates at most 100 tasks, counting subtasks, and nests subtasks at most 10 levels deep, counting the root task as level 1. A request past either limit returns `VALIDATION_ERROR`. These limits are assumptions, because the brief sets none. They keep one request small and quick to save. The API accepts a body of up to 512 KB, so the largest tree fits even when every title is 500 characters written as JSON escapes such as `\u5b57`, 6 bytes each.
 
 ```http
 POST /api/tasks
@@ -665,7 +665,7 @@ Clients should branch on `code`, which is stable. `message` is for people and ca
 | --- | --- | --- |
 | `VALIDATION_ERROR` | 400 | The request body is not valid JSON, the URL path is not valid percent-encoding, or a value in the request is not valid. For an invalid value, `details.issues` lists each problem with its `path` and `message` |
 | `NOT_FOUND` | 404 | No route matches the method and path, or the task, skill or developer in the path does not exist |
-| `PAYLOAD_TOO_LARGE` | 413 | The request body is larger than 100 KB |
+| `PAYLOAD_TOO_LARGE` | 413 | The request body is larger than 512 KB |
 | `UNSUPPORTED_MEDIA_TYPE` | 415 | The body is not UTF-8, or uses a `Content-Encoding` the server cannot decode |
 | `UNKNOWN_SKILL` | 422 | A skill id in the body does not exist. `details.skillIds` lists the missing ids |
 | `UNKNOWN_DEVELOPER` | 422 | The `assigneeId` in the body does not exist |
@@ -776,7 +776,7 @@ A third run the same day, during a provider outage, scored 91 of 123 (74.0%). Ge
 - **A Done task's subtasks cannot be reopened.** The brief says a task can be Done only when all its subtasks are Done, and it does not say what happens when a subtask is reopened later. There were three choices: refuse, reopen the parent and every Done task above it, or allow it and break the rule. Refusing keeps the rule true at all times and never changes a task the user did not touch. The cost is one extra step: to reopen a subtask, the user reopens its parent first, and the error says so.
 - **Creating a tree checks every subtask before it answers.** The API inserts every task and links every skill, collecting unknown skill ids as it goes, then answers `UNKNOWN_SKILL` with all of them and rolls back. A user who mistyped two ids hears about both in one reply.
 - **The task list is flat, and one task comes back as a tree.** `GET /api/tasks` keeps its Part 3 shape, plus `parentId`, so the list page is still one query, and existing clients keep working. `GET /api/tasks/:id` reads the task's subtree with one recursive query and builds the tree in TypeScript.
-- **The depth limit is part of the schema.** The Zod schema for level 10 accepts only an empty `subtasks` list, so a deeper request fails with a path to the level that went too deep. A body of 100 KB could hold thousands of nested levels, and the schema stops reading at level 10 instead of walking all of them.
+- **The depth limit is part of the schema.** The Zod schema for level 10 accepts only an empty `subtasks` list, so a deeper request fails with a path to the level that went too deep. A body of 512 KB could hold thousands of nested levels, and the schema stops reading at level 10 instead of walking all of them.
 - **A status change does not write the assignee column.** `PATCH` updates only the columns in the body. The skill rule's trigger fires whenever `assignee_id` is written, even with the same value, and its check locks the developer row. Leaving the column out means a status change never waits on that lock.
 - **Unknown skills are found in the same statement that links them.** The insert into `task_skills` selects only skills that exist and returns their ids, so the API can name every missing id without a separate query. The foreign key still guarantees that no link to a missing skill is stored.
 - **The API checks the title before the database does.** Zod rejects a blank or too-long title with a message about the field, and the database check stays as the final guard. PostgreSQL's `[:space:]` includes U+0085, the next-line character, and JavaScript's `\s` does not. The title rule therefore adds U+0085 to its whitespace. Every title the database would reject as blank therefore fails in Zod first.

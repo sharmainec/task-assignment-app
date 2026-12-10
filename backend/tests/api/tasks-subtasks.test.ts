@@ -149,6 +149,19 @@ describe("POST /api/tasks with subtasks", () => {
     expect(await taskCount()).toBe(100);
   });
 
+  it("accepts the largest tree the limits allow, with every title written as JSON escapes", async () => {
+    const title = "\\u5b57".repeat(500);
+    const task = `{"title":"${title}","skillIds":[${ids.Frontend},${ids.Backend}]}`;
+    const body = `{"title":"${title}","skillIds":[${ids.Frontend},${ids.Backend}],"subtasks":[${Array(99).fill(task).join(",")}]}`;
+    expect(Buffer.byteLength(body)).toBeGreaterThan(300_000);
+
+    const response = await request(app).post("/api/tasks").set("Content-Type", "application/json").send(body);
+
+    expect(response.status).toBe(201);
+    const { rows } = await pool.query<{ count: number }>("SELECT count(*)::int AS count FROM tasks WHERE title = $1", ["字".repeat(500)]);
+    expect(rows[0]!.count).toBe(100);
+  });
+
   it.each([
     [
       "a blank title on a deep subtask",

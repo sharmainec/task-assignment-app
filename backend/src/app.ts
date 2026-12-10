@@ -11,7 +11,7 @@ const notConfigured: Classify = () => Promise.reject(new SkillIdentificationErro
 export function createApp(pool: pg.Pool, options: { classify?: Classify } = {}): Express {
   const app = express();
   app.disable("x-powered-by");
-  app.use(express.json());
+  app.use(express.json({ limit: "512kb" }));
 
   app.get("/api/health", async (_req, res) => {
     try {
