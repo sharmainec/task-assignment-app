@@ -6,7 +6,7 @@ How to run the API and the frontend on your machine, how the code is laid out, a
 
 ## Develop and test without the API container
 
-For development, run PostgreSQL in Docker and the API on your machine, so it restarts when a file changes. If the API container is running, stop it first with `docker compose stop api`, because both use port 3000. Development and the tests need Node.js 22.12 or later and npm on your machine. Running the app with Docker Compose does not.
+For development, run PostgreSQL in Docker and the API on your machine, so it restarts when a file changes. If the API container is running, stop it first with `docker compose stop api`, because both use port 3000. Development and the tests need Node.js and npm on your machine: 22.12 or later for the backend, and 22.22.2 or later for the frontend, so install 22.22.2 or later to work on both. Running the app with Docker Compose does not.
 
 1. Start only PostgreSQL from the repository root.
 
@@ -38,7 +38,7 @@ For development, run PostgreSQL in Docker and the API on your machine, so it res
    | `LLM_API_KEY` | not set | A Google Gemini API key. Create one for free at https://aistudio.google.com/apikey with a Google account; no card is needed. Keep it only in `.env`, which Git ignores. This is `backend/.env`; Docker Compose reads the key from the `.env` in the repository root instead, because this file's `DATABASE_URL` points at `localhost`, which a container cannot reach. |
    | `LLM_MODEL` | `gemini-3.5-flash-lite` | The model to ask |
    | `LLM_BASE_URL` | `https://generativelanguage.googleapis.com/v1beta/openai/` | Any endpoint that speaks the OpenAI `/chat/completions` format with `json_schema` output, such as Groq's `https://api.groq.com/openai/v1` |
-   | `LLM_TIMEOUT_MS` | `20000` | How long one save may spend on skill identification, retries and every call included, from 1000 to 30000. A save can wait up to one second longer, when the limit passes during the pause before a retry. The limit stays under nginx's 60-second wait for the API, so the API always answers before nginx gives up |
+   | `LLM_TIMEOUT_MS` | `20000` | How long one save may spend on skill identification, retries and every call included, from 1000 to 30000. A save can wait up to one second longer, when the limit passes during the pause before a retry. The limit stays under nginx's 60-second wait for the API. It covers skill identification only, not the database work that follows |
 
 4. Apply the migrations.
 
