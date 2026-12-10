@@ -209,6 +209,7 @@ backend/
 frontend/
   Dockerfile                builds the app with Node.js, then serves the files with nginx
   nginx.conf                serves the app, returns index.html for page URLs, and forwards /api/ to the API
+  security-headers.conf     response headers that every location in nginx.conf includes
   index.html                the page that loads the app
   vite.config.ts            the dev server, its /api proxy, and the test settings
   src/main.tsx              entry point: mounts the app inside the router
@@ -805,6 +806,7 @@ A third run the same day, during a provider outage, scored 91 of 123 (74.0%). Ge
 - **The form checks the title with the API's rules before sending.** The title is trimmed, must contain a visible character, must be at most 500 characters, and must not contain a NUL character. The form also treats U+0085 as a space, as PostgreSQL does. The API checks the same rules, and its messages appear on the matching field if the two ever disagree.
 - **One submit sends one request.** The form records a save in progress before React redraws, so a double click or a second Enter cannot send a second `POST`. If the save fails, the form keeps every title, skill and subtask, so nothing typed is lost.
 - **nginx looks up the API's address on each request.** nginx starts even when the API is down, and it finds the API again after the API container restarts with a new address. A connection to the API gives up after 3 seconds, so a request never waits for nginx's default of 60 seconds while the API is stopped.
+- **nginx sends three security headers on every response.** `X-Content-Type-Options: nosniff` stops the browser from running a file as a type it was not served as, `X-Frame-Options: DENY` stops other sites from showing the app in a frame, and `Referrer-Policy: same-origin` keeps page addresses out of requests to other sites. They live in `security-headers.conf`, and each `location` block includes the file, because nginx drops headers set at a higher level as soon as a block sets its own `Cache-Control`. The `always` flag adds them to error responses too, such as a 502 while the API is down.
 - **Every page URL returns the app.** nginx answers any path that is not a file with `index.html`, so a reload or a direct link to `/tasks/new` works. Files under `/assets/` have a content hash in their names, so the browser may cache them for a year. `index.html` is never cached, so a new build reaches the browser at once.
 - **An unreachable server has one message.** Through the dev server or nginx, a stopped API answers with a 502 or a 504 and an empty or HTML body, not a network failure. The client treats any reply that is not the API's JSON error format, and any request that gets no reply, as "Can't reach the server".
 - **The end-to-end tests never share a server or a database with development.** They use their own ports and their own database, and Playwright refuses to reuse a server already running, so they cannot write into `taskapp`.
