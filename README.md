@@ -27,6 +27,7 @@ On a phone, each task is a card.
 - [Project layout](#project-layout)
 - [Database design](#database-design)
 - [The skill rule](#the-skill-rule)
+- [The subtask rule](#the-subtask-rule)
 - [Migrations](#migrations)
 - [API](#api)
 - [Tests](#tests)
@@ -196,6 +197,7 @@ erDiagram
 	tasks ||--o{ task_skills : requires
 	skills ||--o{ task_skills : "required by"
 	developers |o--o{ tasks : "assigned to"
+	tasks |o--o{ tasks : "parent of"
 
 	developers {
 		serial id PK
@@ -210,6 +212,7 @@ erDiagram
 		varchar title
 		task_status status
 		integer assignee_id FK
+		integer parent_id FK
 		timestamptz created_at
 		timestamptz updated_at
 	}
@@ -230,6 +233,7 @@ The tables map to the brief as follows:
 - A task has a title, a status, and any number of required skills, through `task_skills`.
 - A task has at most one assignee, `tasks.assignee_id`. A developer can be assigned many tasks.
 - `status` is the `task_status` enum, with the values `To-do`, `In Progress`, and `Done`. New tasks start as `To-do`.
+- A subtask is a row in `tasks` whose `parent_id` points to its parent task, so it has every property a task has: a title, a status, required skills, and an assignee. A task with no parent has `parent_id` NULL and is called a root task. Subtasks can have subtasks of their own, to any depth.
 
 ### Constraints
 
@@ -237,14 +241,15 @@ The tables map to the brief as follows:
 - Developer names are at most 100 characters, skill names at most 50, and task titles at most 500.
 - Names and titles must contain at least one character that is not whitespace. The database rejects an empty string, spaces only, or tabs only.
 - Each join table has a composite primary key, so a developer cannot hold the same skill twice, and a task cannot require the same skill twice.
-- Indexes on `developer_skills(skill_id)`, `task_skills(skill_id)`, and `tasks(assignee_id)` serve the reverse lookups. The composite primary keys serve lookups by developer and by task.
+- A subtask's id must be greater than its parent's id: `CHECK (parent_id < id)`. A task therefore cannot be its own parent, and the parent links cannot form a loop, because following them always reaches smaller ids and ends at a root task. Ids come from a sequence, so a parent is always numbered before the subtasks inserted after it.
+- Indexes on `developer_skills(skill_id)`, `task_skills(skill_id)`, `tasks(assignee_id)`, and `tasks(parent_id)` serve the reverse lookups. The composite primary keys serve lookups by developer and by task.
 
 ### What happens on delete
 
 | Deleted row | Effect |
 | --- | --- |
 | Developer | Their skill links are deleted. Their tasks stay and become unassigned. |
-| Task | Its required-skill links are deleted. |
+| Task | Its required-skill links are deleted, and so are its subtasks, at every depth. |
 | Skill | Developer links to the skill are deleted. The delete fails if any task requires the skill. |
 
 ### Seed data
@@ -318,7 +323,35 @@ Each check therefore starts by checking the isolation level. In a transaction th
 - table `tasks`
 - the message `The assignee skill rule requires READ COMMITTED, but this transaction is REPEATABLE READ`
 
-At those isolation levels, a transaction cannot assign a task, add or change a task's required skill, or remove or change a developer's skill. That includes deleting a developer who has skills, or a skill that a developer has, because the delete removes rows from `developer_skills`. Reads, status changes, unassigning a task, removing a task's required skill, and giving a developer a new skill still work. The app uses `READ COMMITTED` for every transaction.
+At those isolation levels, a transaction cannot assign a task, add or change a task's required skill, or remove or change a developer's skill. That includes deleting a developer who has skills, or a skill that a developer has, because the delete removes rows from `developer_skills`. Reads, unassigning a task, removing a task's required skill, and giving a developer a new skill still work. The [subtask rule](#the-subtask-rule) adds its own limits on status changes. The app uses `READ COMMITTED` for every transaction.
+
+## The subtask rule
+
+The brief says a task can only be Done when all its subtasks are Done. Migration `005_add_subtasks.sql` enforces the rule with two triggers on `tasks`:
+
+| Trigger | Refuses | Error constraint | Error detail |
+| --- | --- | --- | --- |
+| `task_done_requires_subtasks_done` | changing a task to Done while one of its direct subtasks is not Done | `task_done_requires_subtasks_done` | `subtask_ids=4,5`, the unfinished subtasks |
+| `subtask_reopen_requires_parent_not_done_on_insert` and `_on_update` | adding an unfinished subtask to a Done task, moving an unfinished task under a Done task, or changing a subtask of a Done task away from Done | `subtask_reopen_requires_parent_not_done` | `parent_id=3` |
+
+Both errors use SQLSTATE `23514` (`check_violation`) and table `tasks`.
+
+The first trigger checks direct subtasks only, but the rule holds at every depth. Every Done task's direct subtasks are Done, and each of those has Done subtasks too, so a Done task has no unfinished task anywhere below it.
+
+The second trigger keeps that true afterwards. Without it, reopening a subtask would leave its parent Done with an unfinished subtask. The triggers never change a task the user did not change: completing the last subtask does not complete the parent, and the database refuses to reopen a subtask instead of reopening its parent. To reopen a subtask of a Done task, reopen the parent first.
+
+The triggers are ordinary `AFTER` row triggers, not deferred ones, so a refused change fails at its own statement. They run after the whole statement, so one `UPDATE` can complete a parent and its subtasks together.
+
+### Why the subtask checks take locks
+
+Two transactions can break the rule together. One completes a parent while the other reopens one of its subtasks, or adds a new one. Each would see the other's change only after it commits.
+
+- The `UPDATE` that completes a parent locks the parent row, then the trigger reads the subtasks.
+- The subtask trigger locks the parent row with `SELECT ... FOR SHARE` before it reads the parent's status.
+
+These two locks conflict, so the second transaction waits until the first one finishes. At `READ COMMITTED` it then reads the committed change and refuses its own. The trigger that completes a parent locks no subtask rows, so the two checks cannot deadlock. Two subtasks of one parent take `FOR SHARE` locks, which do not conflict with each other, so they can change at the same time. `backend/tests/subtasks.test.ts` reproduces each race in both orders with two connections, and the race tests fail when the `FOR SHARE` lock is removed.
+
+Like the skill rule, both triggers require `READ COMMITTED` and fail with SQLSTATE `0A000` otherwise. At other isolation levels, a transaction cannot complete a task, add a subtask, move a task under a parent, or reopen a subtask. It can still create root tasks and change any status except to Done.
 
 ## Migrations
 
@@ -329,7 +362,7 @@ At those isolation levels, a transaction cannot assign a task, add or change a t
 - It holds a PostgreSQL advisory lock while it runs, so two runners cannot apply the same migration at once.
 - It refuses to run when an applied migration was edited or deleted, when two files share a number, when a new file is numbered before one that is already applied, or when a file name does not look like `001_lowercase_words.sql`.
 
-To change the schema, add a new file named like `005_describe_the_change.sql`. Never edit a migration that is already on `main`.
+To change the schema, add a new file named like `006_describe_the_change.sql`. Never edit a migration that is already on `main`.
 
 ## API
 
@@ -507,10 +540,11 @@ The tests use Vitest and run against a real PostgreSQL server, not a mock. Each 
 
 | File | Covers |
 | --- | --- |
-| `schema.test.ts` | Tables, keys, foreign keys, constraints, the status enum, delete behaviour, timestamps, and indexes |
+| `schema.test.ts` | Tables, keys, foreign keys, constraints, the status enum, delete behaviour, timestamps, indexes, and the behaviour left to the application, such as explicit ids that must number a parent first |
 | `seed.test.ts` | The seeded developers and skills, and running the seed a second time |
-| `migrate.test.ts` | Order, rollback on failure, each refusal, and two runners at once |
+| `migrate.test.ts` | Order, rollback on failure, each refusal, two runners at once, and upgrading a database that has tasks from migration `004` to `005` |
 | `assignee-skills.test.ts` | Each path of the skill rule, commit-time checking, two-connection races, and the refusal at other isolation levels |
+| `subtasks.test.ts` | Parent links three levels deep, a missing parent, a task as its own parent, a loop, deleting a subtree, the skill rule on a subtask, completing a task at every depth, reopening or adding a subtask under a Done task, each race in both orders, two subtasks changing at once, and the refusal at other isolation levels |
 | `config.test.ts` | Reading `DATABASE_URL` and `PORT`, and the startup error when they are missing or invalid |
 | `api/app.test.ts` | The health check, including a 503 within seconds when every connection is busy, a failed query returning `INTERNAL_ERROR` without its cause, and the error response for an unknown route, a path that is not valid percent-encoding, and each kind of unreadable request body |
 | `api/skills.test.ts` | Listing skills, one skill with its developers, a missing skill, and each kind of invalid id |
