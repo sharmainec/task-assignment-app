@@ -1,9 +1,9 @@
 import { createApp } from "./app.js";
-import { loadConfig } from "./config.js";
+import { loadConfigOrExit } from "./config.js";
 import { createPool } from "./db/pool.js";
 import { createClassifier } from "./llm/skills.js";
 
-const config = loadConfig(process.env);
+const config = loadConfigOrExit(process.env);
 const pool = createPool(config.DATABASE_URL);
 const classify = createClassifier({
   apiKey: config.LLM_API_KEY,

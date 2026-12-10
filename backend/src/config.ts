@@ -29,3 +29,12 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
   }
   return result.data;
 }
+
+export function loadConfigOrExit(env: Record<string, string | undefined>): Config {
+  try {
+    return loadConfig(env);
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : error);
+    process.exit(1);
+  }
+}

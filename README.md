@@ -2,7 +2,12 @@
 
 A full-stack task management application with skill-based assignment and eligibility validation. Developers have skills, tasks require skills, and a task can only be assigned to a developer who has every skill it requires.
 
-The app is built one part at a time. Part 1, the PostgreSQL database, is complete. Part 2, the API, is complete: every endpoint the brief asks for works. Part 3, the React frontend, is complete: the task list shows every task with its skills, its status and assignee can be changed from the list, and the Create Task(s) page adds tasks with optional skills. Part 4, subtasks, is complete: a task can have subtasks nested to any depth up to 10 levels, each with the same properties as a task; a task can be Done only when all its subtasks are Done; and the Create Task(s) page builds the whole tree before one Save. Part 5, skill identification, is complete: when a task or subtask is saved without skills, the backend asks an LLM to identify them from the title, and the task list marks those skills "Identified automatically". Docker Compose runs the frontend, the API and the database together.
+- **Tasks and subtasks.** A task has a title, a status (To-do, In Progress or Done), required skills and an assignee. Subtasks have the same properties and nest up to 10 levels deep. The Create Task(s) page builds a task and all its subtasks, and one Save stores the whole tree.
+- **Skill-based assignment.** The Assignee dropdown offers only developers who have every skill a task requires, and the database refuses any other assignment.
+- **Completion rule.** A task can be Done only when all its subtasks are Done.
+- **Skill identification.** When a task or subtask is saved without skills, the backend asks an LLM (Google Gemini) to identify them from the title, and the task list marks those skills "Identified automatically".
+
+The stack is a React single-page app served by nginx, an Express API on Node.js, and PostgreSQL. Docker Compose runs all three, so running the app needs only Docker.
 
 ## Screenshots
 
@@ -10,7 +15,7 @@ The task list. Each subtask appears under its parent, indented one step per leve
 
 ![The task list with three tasks and their subtasks, each row showing a title, skills, a Status dropdown and an Assignee dropdown, with subtasks indented under their parents](docs/screenshots/task-list.png)
 
-The Create Task(s) page, laid out like the brief's wireframe. Each box has an Add Subtask button, subtasks nest to any depth up to 10 levels, and one Save button sends the whole tree. Skills are optional, and every new task starts unassigned.
+The Create Task(s) page, laid out like the design wireframe. Each box has an Add Subtask button, subtasks nest to any depth up to 10 levels, and one Save button sends the whole tree. Skills are optional, and every new task starts unassigned.
 
 ![The Create Task(s) page with Task 1 and nested boxes numbered Subtask 1.1, 1.1.1, 1.1.2 and 1.2, each with a title, skill checkboxes, Add Subtask and Remove buttons](docs/screenshots/create-task.png)
 
@@ -37,41 +42,102 @@ On a phone, each task is a card, and subtask cards are indented.
 
 ## Run the app with Docker Compose
 
-You need Docker with Docker Compose. Run this command from the repository root:
+Running the app needs only Docker with Docker Compose v2: Docker Desktop on macOS or Windows, or Docker Engine with the Compose plugin on Linux. Node.js and PostgreSQL run inside the containers. The images build on both ARM64, such as Apple silicon, and AMD64.
 
-```bash
-docker compose up --build
-```
+### First run
 
-Compose builds the API and frontend images, then starts three containers in order. PostgreSQL starts first. The API starts once the database is healthy, and the `web` container starts once the API is healthy. The API container applies any pending migrations before it starts listening, so the first start creates the tables and the seed data.
+1. Clone the repository and open its folder.
 
-Open http://localhost:8080 to use the app. `curl http://localhost:3000/api/health` prints `{"status":"ok"}`. The log names port 3000, the port inside the container. On older Docker installs, `docker-compose up --build` does the same as `docker compose up --build`.
+   ```bash
+   git clone https://github.com/sharmainec/task-assignment-app.git
+   ```
 
-### Turn on skill identification
+   ```bash
+   cd task-assignment-app
+   ```
 
-When a task or subtask is saved without skills, the API asks Google Gemini to identify them. That needs an API key. Without one, the app still starts and saves tasks whose skills you choose, but it refuses to save a task without skills and says that no key is set.
-
-1. Create a free key at https://aistudio.google.com/apikey with a Google account. No card is needed. If you were sent a key for this project, use that one.
-2. If the repository root has no `.env` file yet, copy the example file. If it has one, for example with port settings, skip this step and add the key to it.
+2. Copy the example settings file. If the folder already has a `.env` file, for example with port settings, skip this step and add the key to that file.
 
    ```bash
    cp .env.example .env
    ```
 
-3. Put the key after `LLM_API_KEY=` in `.env`.
-4. Run `docker compose up --build` again.
+3. Put a Google Gemini API key after `LLM_API_KEY=` in `.env`. Create one for free at https://aistudio.google.com/apikey with a Google account, or use the key you were sent for this project. No card is needed. Without a key, the app still runs, but it refuses to save a task without skills and says that no key is set.
+4. Build the images and start the containers.
+
+   ```bash
+   docker compose up --build
+   ```
+
+   On a Mac with a fast connection, a build without Docker's cache took 18 seconds and the first start 17 seconds. The first build also downloads the Node.js, nginx and PostgreSQL base images. The app is ready when the log shows `API listening on http://localhost:3000` and the `web` container has started.
+5. Open http://localhost:8080.
 
 The API log says `Skill identification uses gemini-3.5-flash-lite` when it found the key. Compose reads `.env` when it starts and passes the key to the `api` container only. The key is not in any image, and it never reaches the browser. `LLM_MODEL`, `LLM_BASE_URL` and `LLM_TIMEOUT_MS` can be set in the same file. [The settings table](#develop-and-test-without-the-api-container) describes them.
 
 On Gemini's free tier, Google may use the text sent to improve its products, and human reviewers may read it. The API sends only task titles, together with the names and descriptions of the skills. Google shows each key's limits only in AI Studio. On 2026-12-10 it showed 15 requests a minute and 500 a day for `gemini-3.5-flash-lite` on the free tier. A save makes one request for every 25 tasks without skills, plus one retry after a server error or an answer that does not fit the expected format. The API does not limit how often it is called, so one user saving many large trees can use up the day's quota for everyone; after that, saves without skills are refused until the quota resets at midnight Pacific time. A save whose tasks all have skills makes no request.
 
+### Containers
+
+```mermaid
+flowchart TB
+    browser["Browser"] -->|"http://localhost:8080"| web
+    subgraph compose ["Docker Compose"]
+        web["web<br/>nginx 1.29<br/>serves the React app<br/>forwards /api/"] -->|"http://api:3000"| api["api<br/>Node.js 22, Express 5<br/>runs migrations, then listens"]
+        api -->|"db:5432"| db[("db<br/>PostgreSQL 16<br/>volume db-data")]
+    end
+    api -->|"HTTPS"| gemini["Google Gemini API"]
+```
+
+| Container | Image | Port on your machine | Reachable from |
+| --- | --- | --- | --- |
+| `web` | built from `frontend/Dockerfile` on `nginx:1.29-alpine` | 8080 | the network |
+| `api` | built from `backend/Dockerfile` on `node:22-alpine` | 3000 | this machine only |
+| `db` | `postgres:16-alpine` | 5432 | this machine only |
+
+The containers start in order. `db` starts first, `api` starts once `db` is healthy, and `web` starts once `api` is healthy. The API container applies any pending migrations before it starts listening, so the first start creates the tables and the seed data, and a later start prints `Database is up to date`. If a migration fails, the API stops and never reports healthy, so `web` does not start.
+
+The browser talks only to `web`. nginx serves the built app, answers any page URL with `index.html` so a reload or a direct link works, and forwards every request under `/api/` to `api` by its service name inside the Compose network. The browser never sees the name `api`, and the API needs no CORS headers. Each container restarts on its own after a crash, unless you stopped it.
+
+### Everyday commands
+
+Run these from the repository root.
+
+| Task | Command |
+| --- | --- |
+| Start in the background | `docker compose up -d` |
+| Start and follow the logs | `docker compose up` |
+| Rebuild after changing the code | `docker compose up --build -d` |
+| See which containers run and whether they are healthy | `docker compose ps` |
+| Follow the API's log | `docker compose logs -f api` |
+| Stop the containers and keep them | `docker compose stop` |
+| Stop and remove the containers, keeping the data | `docker compose down` |
+| Run pending migrations again | `docker compose restart api` |
+| Check the API | `curl http://localhost:3000/api/health`, which prints `{"status":"ok"}` |
+
+Migrations need no command of their own. The API container runs them every time it starts. On older Docker installs, `docker-compose` with a hyphen does the same as `docker compose`.
+
 ### Data and ports
 
-The data lives in the `db-data` volume, so it survives `docker compose down` and a restart. `docker compose down -v` deletes it. If port 8080, 3000 or 5432 is taken, set `WEB_PORT`, `API_PORT` or `POSTGRES_PORT` in a `.env` file in the repository root.
+The data lives in the `db-data` volume, so it survives `docker compose down` and a restart. `docker compose down -v` deletes it. The database and the API listen on `127.0.0.1` only, so other machines on the network cannot reach them. The app on port 8080 stays open to the network, so you can try it from another device. If port 8080, 3000 or 5432 is taken, set `WEB_PORT`, `API_PORT` or `POSTGRES_PORT` in a `.env` file in the repository root.
+
+To start again with an empty database, delete the volume. **This deletes every task permanently.** The next start creates the tables and the seed data again.
+
+```bash
+docker compose down -v
+```
+
+### Troubleshooting
+
+- **`Bind for ...:5432 failed: port is already allocated`, or the same for 3000 or 8080.** Another program uses that port, often a PostgreSQL installed on your machine. Set `WEB_PORT`, `API_PORT` or `POSTGRES_PORT` in `.env`, for example `POSTGRES_PORT=5433`, and start again.
+- **`Cannot connect to the Docker daemon`.** Docker is not running. Start Docker Desktop, or the Docker service on Linux, and wait until it is ready.
+- **`dependency failed to start: container ... api ... is unhealthy`.** The API stopped while starting, and it keeps restarting. Run `docker compose logs api` to see why. It prints one message, such as `Invalid environment` with the name of the setting in `.env` that is wrong, or `password authentication failed`. Fix `.env`, then run `docker compose up -d` again.
+- **"Skills can't be identified automatically on this server."** `LLM_API_KEY` is not set, or Google rejected it. Check the key in `.env`, then run `docker compose up -d` so the API reads it again. The API log shows `Skill identification uses ...` when it found a key.
+- **"The skill service is unavailable", "Identifying skills took too long" or "Too many requests to the skill service".** Gemini answered with a server error twice, took longer than `LLM_TIMEOUT_MS`, or the free quota is used up. Gemini's free model often answers "high demand" for a few seconds at a time. Wait a minute and save again, or choose the skills yourself.
+- **The page shows "Can't reach the server".** The API is down or restarting. Run `docker compose ps` and `docker compose logs api`.
 
 ## Develop and test without the API container
 
-For development, run PostgreSQL in Docker and the API on your machine, so it restarts when a file changes. If the API container is running, stop it first with `docker compose stop api`, because both use port 3000. You need Node.js 22.12 or later.
+For development, run PostgreSQL in Docker and the API on your machine, so it restarts when a file changes. If the API container is running, stop it first with `docker compose stop api`, because both use port 3000. Development and the tests need Node.js 22.12 or later and npm on your machine. Running the app with Docker Compose does not.
 
 1. Start only PostgreSQL from the repository root.
 
@@ -209,6 +275,7 @@ backend/
 frontend/
   Dockerfile                builds the app with Node.js, then serves the files with nginx
   nginx.conf                serves the app, returns index.html for page URLs, and forwards /api/ to the API
+  security-headers.conf     response headers that every location in nginx.conf includes
   index.html                the page that loads the app
   vite.config.ts            the dev server, its /api proxy, and the test settings
   src/main.tsx              entry point: mounts the app inside the router
@@ -266,7 +333,7 @@ erDiagram
 	}
 ```
 
-The tables map to the brief as follows:
+The tables map to the requirements as follows:
 
 - A developer has a name and any number of skills, through `developer_skills`.
 - A skill is shared. Many developers can hold the same skill, and many tasks can require it.
@@ -296,7 +363,7 @@ The tables map to the brief as follows:
 
 ### Seed data
 
-Migration `002_seed_developers_and_skills.sql` inserts the developers and skills from the brief.
+Migration `002_seed_developers_and_skills.sql` inserts the developers and skills that the requirements list.
 
 | Developer | Skills |
 | --- | --- |
@@ -309,7 +376,7 @@ The seed links rows by name, never by id, and uses `ON CONFLICT DO NOTHING`. Run
 
 ## The skill rule
 
-The brief says a task can only be assigned to a developer who has the skills it requires. The database enforces this rule in migration `003_enforce_assignee_skills.sql`, with the row locks changed in `004_lock_rows_without_blocking_foreign_keys.sql`. The assignee must have every skill that the task requires. A task that requires Frontend and Backend can go to Carol only. A task that requires no skills can go to anyone.
+The requirements say a task can only be assigned to a developer who has the skills it requires. The database enforces this rule in migration `003_enforce_assignee_skills.sql`, with the row locks changed in `004_lock_rows_without_blocking_foreign_keys.sql`. The assignee must have every skill that the task requires. A task that requires Frontend and Backend can go to Carol only. A task that requires no skills can go to anyone.
 
 ### Why the database enforces it
 
@@ -369,7 +436,7 @@ At those isolation levels, a transaction cannot assign a task, add or change a t
 
 ## The subtask rule
 
-The brief says a task can only be Done when all its subtasks are Done. Migration `005_add_subtasks.sql` enforces the rule with two triggers on `tasks`:
+The requirements say a task can only be Done when all its subtasks are Done. Migration `005_add_subtasks.sql` enforces the rule with two triggers on `tasks`:
 
 | Trigger | Refuses | Error constraint | Error detail |
 | --- | --- | --- | --- |
@@ -463,7 +530,7 @@ The body accepts three fields:
 
 Any other field, including `assigneeId` and `status`, is rejected: every new task and subtask starts as an unassigned To-do task. A request saves the whole tree in one transaction. If any part is invalid, nothing is created.
 
-A request creates at most 100 tasks, counting subtasks, and nests subtasks at most 10 levels deep, counting the root task as level 1. A request past either limit returns `VALIDATION_ERROR`. These limits are assumptions, because the brief sets none. They keep one request small and quick to save. The API accepts a body of up to 512 KB, so the largest tree fits even when every title is 500 characters written as JSON escapes such as `\u5b57`, 6 bytes each.
+A request creates at most 100 tasks, counting subtasks, and nests subtasks at most 10 levels deep, counting the root task as level 1. A request past either limit returns `VALIDATION_ERROR`. These limits are assumptions, because the requirements set none. They keep one request small and quick to save. The API accepts a body of up to 512 KB, so the largest tree fits even when every title is 500 characters written as JSON escapes such as `\u5b57`, 6 bytes each.
 
 ```http
 POST /api/tasks
@@ -524,7 +591,7 @@ Location: /api/tasks/7
 
 `GET /api/tasks` returns every task, root tasks and subtasks alike, as one flat list in creation order, without `subtasks`. A client builds the hierarchy from `parentId`.
 
-Subtasks can only be added when their tree is created. No endpoint adds a subtask to an existing task, moves a subtask, or deletes a task, because the brief does not ask for them.
+Subtasks can only be added when their tree is created. No endpoint adds a subtask to an existing task, moves a subtask, or deletes a task, because the requirements do not ask for them.
 
 #### Skills identified automatically
 
@@ -691,7 +758,8 @@ The tests use Vitest and run against a real PostgreSQL server, not a mock. Each 
 | `assignee-skills.test.ts` | Each path of the skill rule, commit-time checking, two-connection races, and the refusal at other isolation levels |
 | `subtasks.test.ts` | Parent links three levels deep, a missing parent, a task as its own parent, a loop, deleting a subtree, the skill rule on a subtask, completing a task at every depth, reopening or adding a subtask under a Done task, each race in both orders, two subtasks changing at once, and the refusal at other isolation levels |
 | `config.test.ts` | Reading `DATABASE_URL`, `PORT` and the `LLM_` settings with their defaults, blank settings treated as not set, and the startup error when a setting is missing or invalid, which never shows the API key |
-| `llm-skills.test.ts` | The request sent to the LLM (titles as JSON data, skill descriptions, the brief's examples, a strict schema whose `enum` is the skills given), answers in title order, repeated skills removed, calls of at most 25 titles, the log line, every kind of invalid answer failing after one retry, no retry for HTTP 400 to 404 or 429, one retry for 5xx, network failures, one deadline shared by every call and retry of a save, and no key in any error. It uses a fake `fetch`, so it never calls a real LLM. |
+| `startup.test.ts` | The migration command and the server run as the container runs them: the migration command applies every migration to an empty database, and a missing setting, an invalid setting or a wrong database password prints one message without a stack trace and exits with code 1 |
+| `llm-skills.test.ts` | The request sent to the LLM (titles as JSON data, skill descriptions, the three examples from the requirements, a strict schema whose `enum` is the skills given), answers in title order, repeated skills removed, calls of at most 25 titles, the log line, every kind of invalid answer failing after one retry, no retry for HTTP 400 to 404 or 429, one retry for 5xx, network failures, one deadline shared by every call and retry of a save, and no key in any error. It uses a fake `fetch`, so it never calls a real LLM. |
 | `api/app.test.ts` | The health check, including a 503 within seconds when every connection is busy, a failed query returning `INTERNAL_ERROR` without its cause, and the error response for an unknown route, a path that is not valid percent-encoding, and each kind of unreadable request body |
 | `api/skills.test.ts` | Listing skills, one skill with its developers, a missing skill, and each kind of invalid id |
 | `api/tasks-create-read.test.ts` | Creating a task, each kind of invalid body, unknown skills, rollback, connection reuse after failures, and reading one task or all tasks |
@@ -732,7 +800,7 @@ npm run eval:skills
 
 It sends the 45 titles in `backend/eval/skills-dataset.json` to the model three times, through the same classifier the API uses, and prints the exact-match rate, precision and recall per skill, failed calls, latency per request, the titles whose answer changed between repeats, and every wrong answer. One run makes 6 requests. Wait a minute between runs: Gemini's free tier allows 15 requests a minute, and the command reports the refused requests as failed answers. `--repeats 1` makes one pass, and `--pause 20000` waits 20 seconds between passes, for models with a lower per-minute limit. Set `LLM_MODEL` to evaluate another model.
 
-The dataset holds the brief's three examples, 10 Frontend titles, 10 Backend titles, 8 that need both, 2 that need neither, two short titles, two long titles, and 4 prompt injection attempts, each labelled by the task it describes. Four ambiguous titles, such as "Fix the bug", have no label: the run prints their answers and does not score them. The labels are this project's judgement, and the brief's examples also appear in the prompt, so they test only that the model follows it.
+The dataset holds the three examples from the requirements, 10 Frontend titles, 10 Backend titles, 8 that need both, 2 that need neither, two short titles, two long titles, and 4 prompt injection attempts, each labelled by the task it describes. Four ambiguous titles, such as "Fix the bug", have no label: the run prints their answers and does not score them. The labels are this project's judgement, and the three examples also appear in the prompt, so they test only that the model follows it.
 
 Results measured on 2026-12-10, with `reasoning_effort` `low`:
 
@@ -752,9 +820,9 @@ A third run the same day, during a provider outage, scored 91 of 123 (74.0%). Ge
 
 ## Design decisions
 
-- **Plain SQL with `pg`, no ORM.** The skill rule needs triggers and row locks, and Part 4 needs recursive queries for subtasks. Both are clearer in SQL, and every query stays visible.
+- **Plain SQL with `pg`, no ORM.** The skill rule needs triggers and row locks, and subtasks need recursive queries. Both are clearer in SQL, and every query stays visible.
 - **Hand-written migrations with a small runner.** The runner is about 90 lines, and its tests show exactly how it behaves. A migration tool would add a dependency for the same result.
-- **An enum for task status.** The brief names a fixed set of statuses. An enum rejects unknown values without another table and join.
+- **An enum for task status.** The requirements name a fixed set of statuses. An enum rejects unknown values without another table and join.
 - **Developer names are unique.** The seed links developers to skills by name, so names must identify one developer.
 - **Skill names are case-sensitive.** No feature creates skills, so `Frontend` and `frontend` cannot both arise in normal use.
 - **`SERIAL` ids.** An insert that supplies its own id can collide with a later generated id. No code supplies ids, so the collision does not arise.
@@ -773,9 +841,9 @@ A third run the same day, during a provider outage, scored 91 of 123 (74.0%). Ge
 - **Every write runs in one transaction at `READ COMMITTED`.** `withTransaction` opens the transaction with the isolation level named explicitly, so a different default on the server cannot turn off the skill rule's checks. Creating a task inserts the task, its skills and its subtasks together, so a failure leaves nothing behind. The connection always goes back to the pool, and a connection whose rollback fails is closed instead of reused.
 - **The database decides the skill rule, and the API reports its decision.** The API does not check skills before it writes. A check in TypeScript would repeat the rule, and it could not see a change another transaction makes between that check and the commit. Instead the API maps the database's refusal (SQLSTATE `23514`, constraint `task_assignee_has_required_skills`) to `SKILL_MISMATCH`, with the missing skills read from the error's detail. A test removes Alice's skill from another connection while her assignment waits to commit, and the API still answers `SKILL_MISMATCH`.
 - **A subtask is a row in `tasks`, not a separate table.** A subtask has every property a task has, so a separate table would repeat every column, and the skill rule, the status dropdown and the assignee dropdown would need a second version. One table with `parent_id` keeps one rule and one code path.
-- **A Done task's subtasks cannot be reopened.** The brief says a task can be Done only when all its subtasks are Done, and it does not say what happens when a subtask is reopened later. There were three choices: refuse, reopen the parent and every Done task above it, or allow it and break the rule. Refusing keeps the rule true at all times and never changes a task the user did not touch. The cost is one extra step: to reopen a subtask, the user reopens its parent first, and the error says so.
+- **A Done task's subtasks cannot be reopened.** The requirements say a task can be Done only when all its subtasks are Done, and they do not say what happens when a subtask is reopened later. There were three choices: refuse, reopen the parent and every Done task above it, or allow it and break the rule. Refusing keeps the rule true at all times and never changes a task the user did not touch. The cost is one extra step: to reopen a subtask, the user reopens its parent first, and the error says so.
 - **Creating a tree checks every subtask before it answers.** The API inserts every task and links every skill, collecting unknown skill ids as it goes, then answers `UNKNOWN_SKILL` with all of them and rolls back. A user who mistyped two ids hears about both in one reply.
-- **The task list is flat, and one task comes back as a tree.** `GET /api/tasks` keeps its Part 3 shape, plus `parentId`, so the list page is still one query, and existing clients keep working. `GET /api/tasks/:id` reads the task's subtree with one recursive query and builds the tree in TypeScript.
+- **The task list is flat, and one task comes back as a tree.** `GET /api/tasks` keeps the shape it had before subtasks, plus `parentId`, so the list page is still one query, and existing clients keep working. `GET /api/tasks/:id` reads the task's subtree with one recursive query and builds the tree in TypeScript.
 - **The depth limit is part of the schema.** The Zod schema for level 10 accepts only an empty `subtasks` list, so a deeper request fails with a path to the level that went too deep. A body of 512 KB could hold thousands of nested levels, and the schema stops reading at level 10 instead of walking all of them.
 - **A status change does not write the assignee column.** `PATCH` updates only the columns in the body. The skill rule's trigger fires whenever `assignee_id` is written, even with the same value, and its check locks the developer row. Leaving the column out means a status change never waits on that lock.
 - **Unknown skills are found in the same statement that links them.** The insert into `task_skills` selects only skills that exist and returns their ids, so the API can name every missing id without a separate query. The foreign key still guarantees that no link to a missing skill is stored.
@@ -805,6 +873,7 @@ A third run the same day, during a provider outage, scored 91 of 123 (74.0%). Ge
 - **The form checks the title with the API's rules before sending.** The title is trimmed, must contain a visible character, must be at most 500 characters, and must not contain a NUL character. The form also treats U+0085 as a space, as PostgreSQL does. The API checks the same rules, and its messages appear on the matching field if the two ever disagree.
 - **One submit sends one request.** The form records a save in progress before React redraws, so a double click or a second Enter cannot send a second `POST`. If the save fails, the form keeps every title, skill and subtask, so nothing typed is lost.
 - **nginx looks up the API's address on each request.** nginx starts even when the API is down, and it finds the API again after the API container restarts with a new address. A connection to the API gives up after 3 seconds, so a request never waits for nginx's default of 60 seconds while the API is stopped.
+- **nginx sends three security headers on every response.** `X-Content-Type-Options: nosniff` stops the browser from running a file as a type it was not served as, `X-Frame-Options: DENY` stops other sites from showing the app in a frame, and `Referrer-Policy: same-origin` keeps page addresses out of requests to other sites. They live in `security-headers.conf`, and each `location` block includes the file, because nginx drops headers set at a higher level as soon as a block sets its own `Cache-Control`. The `always` flag adds them to error responses too, such as a 502 while the API is down.
 - **Every page URL returns the app.** nginx answers any path that is not a file with `index.html`, so a reload or a direct link to `/tasks/new` works. Files under `/assets/` have a content hash in their names, so the browser may cache them for a year. `index.html` is never cached, so a new build reaches the browser at once.
 - **An unreachable server has one message.** Through the dev server or nginx, a stopped API answers with a 502 or a 504 and an empty or HTML body, not a network failure. The client treats any reply that is not the API's JSON error format, and any request that gets no reply, as "Can't reach the server".
 - **The end-to-end tests never share a server or a database with development.** They use their own ports and their own database, and Playwright refuses to reuse a server already running, so they cannot write into `taskapp`.
@@ -813,16 +882,16 @@ A third run the same day, during a provider outage, scored 91 of 123 (74.0%). Ge
 
 ## Assumptions
 
-The brief leaves these points open. Each one is a choice this app makes, and the linked section gives the reason.
+The requirements leave these points open. Each one is a choice this app makes, and the linked section gives the reason.
 
 - **A save creates one task and its subtasks.** The wireframe shows one top-level box, "New Task Component 1", and only Add Subtask buttons, so the Create Task(s) page builds one task with any number of subtasks. "Task(s)" refers to that task and its subtasks. Several separate top-level tasks need several saves.
-- **Subtasks are nested at most 10 levels deep, and one save creates at most 100 tasks.** The brief sets no limit. The limits keep one request small, and the form stops offering Add Subtask at either one. See [Tasks](#tasks).
+- **Subtasks are nested at most 10 levels deep, and one save creates at most 100 tasks.** The requirements set no limit. The limits keep one request small, and the form stops offering Add Subtask at either one. See [Tasks](#tasks).
 - **Done applies to direct subtasks, and so to every level below.** A task can be Done only when its direct subtasks are Done. Each of those can be Done only when its own subtasks are Done, so a Done task has no unfinished task anywhere below it. See [The subtask rule](#the-subtask-rule).
-- **A subtask of a Done task cannot be reopened.** The brief does not say what happens when a subtask is reopened after its parent is Done. The app refuses with `PARENT_TASK_DONE`, so Done keeps its meaning, and the user reopens the parent first. See [Design decisions](#design-decisions).
+- **A subtask of a Done task cannot be reopened.** The requirements do not say what happens when a subtask is reopened after its parent is Done. The app refuses with `PARENT_TASK_DONE`, so Done keeps its meaning, and the user reopens the parent first. See [Design decisions](#design-decisions).
 - **Nothing changes a task the user did not change.** Completing the last subtask does not complete its parent, and nothing reopens a parent automatically.
 - **A new subtask starts as an unassigned To-do task, like any new task.** It is assigned and its status is changed from the task list, by its own required skills.
-- **A save is not protected against being sent twice.** If the connection drops after the API has saved a tree but before the browser receives the answer, the page shows an error, and saving again creates a second copy. Preventing that needs an idempotency key: the browser sends a unique id with each save, and the API saves each id once. The brief does not ask for it, so the app does not have one. The other way this could happen, a slow LLM keeping the API busy after nginx gave up, cannot happen: one save waits at most `LLM_TIMEOUT_MS` for skill identification, well under nginx's 60 seconds. See [Design decisions](#design-decisions).
-- **Subtasks are added only when their tree is created.** The brief asks for subtasks on the creation page only, so no endpoint adds a subtask to an existing task, moves a subtask to another parent, or deletes a task. Deleting a task in the database deletes its subtasks.
+- **A save is not protected against being sent twice.** If the connection drops after the API has saved a tree but before the browser receives the answer, the page shows an error, and saving again creates a second copy. Preventing that needs an idempotency key: the browser sends a unique id with each save, and the API saves each id once. The requirements do not ask for it, so the app does not have one. The other way this could happen, a slow LLM keeping the API busy after nginx gave up, cannot happen: one save waits at most `LLM_TIMEOUT_MS` for skill identification, well under nginx's 60 seconds. See [Design decisions](#design-decisions).
+- **Subtasks are added only when their tree is created.** The requirements ask for subtasks on the creation page only, so no endpoint adds a subtask to an existing task, moves a subtask to another parent, or deletes a task. Deleting a task in the database deletes its subtasks.
 
 ## Dependencies
 
@@ -846,7 +915,7 @@ The brief leaves these points open. Each one is a choice this app makes, and the
 
 | Package | Why |
 | --- | --- |
-| `react`, `react-dom` | The brief asks for React. |
+| `react`, `react-dom` | The requirements ask for React. |
 | `@tanstack/react-query` | Loads data from the API and keeps it in one cache that both pages share. It tracks loading and error states, retries a failed load once, and refreshes the data when the window regains focus. |
 | `react-router` | Gives each page its own URL, so the Back button, links, and a reload work as expected. |
 | `nginx` (Docker image) | Serves the built app in Docker Compose and forwards `/api/` to the API. It is small and only serves files, so the production image runs no Node.js. |
