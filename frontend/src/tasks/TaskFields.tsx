@@ -54,7 +54,8 @@ export function TaskFields({ value, onChange, errors, skills, skillsFailed, onRe
       <fieldset className={styles.field} aria-describedby={errors.skills ? `${skillsErrorId} ${skillsHintId}` : skillsHintId}>
         <legend className={styles.label}>Required skills (optional)</legend>
         <p id={skillsHintId} className={styles.hint}>
-          Only developers with every chosen skill can be assigned.
+          Only developers with every chosen skill can be assigned. Leave this empty and skills are identified from the title when you
+          save.
         </p>
         {skills ? (
           <div className={styles.skills}>

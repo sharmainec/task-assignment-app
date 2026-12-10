@@ -223,6 +223,70 @@ describe("create task page", () => {
     expect(recorded.posts).toHaveLength(2);
   });
 
+  it("explains that skills left empty are identified from the title", async () => {
+    serve(created);
+    await openForm();
+
+    expect(screen.getByRole("group", { name: "Required skills (optional)" })).toHaveAccessibleDescription(
+      expect.stringContaining("Leave this empty and skills are identified from the title when you save.") as string,
+    );
+  });
+
+  it.each([
+    ["a task has no skills", [], true],
+    ["every task has skills", ["Frontend"], false],
+  ])("while saving, announces skill identification only when %s", async (_case, chosen, announced) => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    serve(async (body) => {
+      await gate;
+      return created(body);
+    });
+    const { user, title, save } = await openForm();
+
+    await user.type(title, "Build the homepage");
+    for (const name of chosen) await user.click(screen.getByRole("checkbox", { name }));
+    await user.click(save);
+
+    expect(save).toHaveTextContent("Saving…");
+    const announcements = screen.getAllByRole("status").map((region) => region.textContent);
+    expect(announcements.includes("Saving and identifying skills…")).toBe(announced);
+    release();
+    await screen.findByRole("heading", { level: 1, name: "Tasks" });
+  });
+
+  it("when skills can't be identified, shows the server's reason, keeps the draft, and saves once skills are chosen", async () => {
+    const recorded = serve((body) =>
+      body.skillIds.length === 0
+        ? HttpResponse.json(
+            {
+              error: {
+                code: "SKILL_IDENTIFICATION_UNAVAILABLE",
+                message: "Too many requests to the skill service. Wait a minute and try again, or choose skills yourself.",
+                details: { reason: "rate_limited" },
+              },
+            },
+            { status: 503 },
+          )
+        : created(body),
+    );
+    const { user, title, save } = await openForm();
+
+    await user.type(title, "Build the homepage");
+    await user.click(save);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Too many requests to the skill service. Wait a minute and try again, or choose skills yourself.");
+    expect(alert).toHaveFocus();
+    expect(title).toHaveValue("Build the homepage");
+    expect(save).toHaveTextContent("Save");
+
+    await user.click(screen.getByRole("checkbox", { name: "Frontend" }));
+    await user.click(save);
+    await screen.findByRole("heading", { level: 1, name: "Tasks" });
+    expect(recorded.posts).toHaveLength(2);
+  });
+
   it("when skills fail to load, offers Try again and still allows saving without skills", async () => {
     let skillCalls = 0;
     const recorded = serve(created);

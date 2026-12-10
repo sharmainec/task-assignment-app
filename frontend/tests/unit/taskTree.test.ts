@@ -10,6 +10,7 @@ function task(id: number, parentId: number | null = null): Task {
     skills: [],
     assignee: null,
     parentId,
+    skillSource: "user",
     createdAt: "2026-12-10T00:00:00.000Z",
     updatedAt: "2026-12-10T00:00:00.000Z",
   };
