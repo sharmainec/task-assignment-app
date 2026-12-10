@@ -1,4 +1,4 @@
-import { mkdtemp, rm, unlink, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, readdir, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type pg from "pg";
@@ -103,6 +103,35 @@ describe("migrate", () => {
 
     await expect(migrate(db, dir)).rejects.toThrow(message);
     expect(await tableExists("schema_migrations")).toBe(false);
+  });
+
+  it("adds subtasks to a database already at migration 004 and keeps its tasks as root tasks", async () => {
+    const earlier = (await readdir(defaultMigrationsDir)).filter((file) => file < "005");
+    for (const file of earlier) await copyFile(join(defaultMigrationsDir, file), join(dir, file));
+    await migrate(db, dir);
+    await db.query(`
+      INSERT INTO tasks (title, status, assignee_id)
+      VALUES ('Old open task', 'To-do', NULL),
+             ('Old finished task', 'Done', (SELECT id FROM developers WHERE name = 'Carol'))
+    `);
+    await db.query(
+      "INSERT INTO task_skills (task_id, skill_id) SELECT t.id, s.id FROM tasks t, skills s WHERE t.title = 'Old finished task' AND s.name = 'Backend'",
+    );
+    const before = (await db.query<{ id: number }>("SELECT id, title, status, assignee_id, created_at, updated_at FROM tasks ORDER BY id")).rows;
+
+    expect(await migrate(db, defaultMigrationsDir)).toEqual(["005_add_subtasks.sql"]);
+
+    const after = await db.query<{ parent_id: number | null }>(
+      "SELECT id, title, status, assignee_id, created_at, updated_at, parent_id FROM tasks ORDER BY id",
+    );
+    expect(after.rows).toEqual(before.map((row) => ({ ...row, parent_id: null })));
+    expect((await db.query("SELECT 1 FROM task_skills")).rows).toHaveLength(1);
+    const oldDone = before[1]!.id;
+    await db.query("INSERT INTO tasks (title, parent_id, status) VALUES ('Finished later', $1, 'Done')", [oldDone]);
+    await expect(db.query("INSERT INTO tasks (title, parent_id) VALUES ('Too late', $1)", [oldDone])).rejects.toMatchObject({
+      code: "23514",
+      constraint: "subtask_reopen_requires_parent_not_done",
+    });
   });
 
   it("applies each migration once when two runners start at the same time", async () => {

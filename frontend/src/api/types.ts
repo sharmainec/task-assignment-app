@@ -14,10 +14,13 @@ export type Task = {
   status: TaskStatus;
   skills: Skill[];
   assignee: DeveloperRef | null;
+  parentId: number | null;
   createdAt: string;
   updatedAt: string;
 };
 
+export type TaskTree = Task & { subtasks: TaskTree[] };
+
 export type TaskChange = { assigneeId: number | null } | { status: TaskStatus };
 
-export type CreateTaskBody = { title: string; skillIds: number[] };
+export type CreateTaskBody = { title: string; skillIds: number[]; subtasks: CreateTaskBody[] };

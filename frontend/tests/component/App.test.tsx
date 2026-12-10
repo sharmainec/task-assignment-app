@@ -20,7 +20,7 @@ describe("app layout and routes", () => {
 
     await user.click(screen.getByRole("link", { name: "New task" }));
 
-    expect(screen.getByRole("heading", { level: 1, name: "Create task" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Create Task(s)" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Tasks" })).not.toHaveAttribute("aria-current");
   });
 

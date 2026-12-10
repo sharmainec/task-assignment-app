@@ -1,22 +1,22 @@
 # Task Assignment App
 
-A task assignment app built for the take-home test. Developers have skills, tasks require skills, and a task can only be assigned to a developer who has every skill it requires.
+A full-stack task management application with skill-based assignment and eligibility validation. Developers have skills, tasks require skills, and a task can only be assigned to a developer who has every skill it requires.
 
-The app is built one part at a time. Part 1, the PostgreSQL database, is complete. Part 2, the API, is complete: every endpoint the brief asks for works. Part 3, the React frontend, is complete: the task list shows every task with its skills, its status and assignee can be changed from the list, and the Create task page adds tasks with optional skills. Docker Compose runs the frontend, the API and the database together.
+The app is built one part at a time. Part 1, the PostgreSQL database, is complete. Part 2, the API, is complete: every endpoint the brief asks for works. Part 3, the React frontend, is complete: the task list shows every task with its skills, its status and assignee can be changed from the list, and the Create Task(s) page adds tasks with optional skills. Part 4, subtasks, is complete: a task can have subtasks nested to any depth up to 10 levels, each with the same properties as a task; a task can be Done only when all its subtasks are Done; and the Create Task(s) page builds the whole tree before one Save. Docker Compose runs the frontend, the API and the database together.
 
 ## Screenshots
 
-The task list. The Assignee dropdown offers only developers who have every skill the task requires.
+The task list. Each subtask appears under its parent, indented one step per level, with its own status and assignee. The Assignee dropdown offers only developers who have every skill the task requires.
 
-![The task list with three tasks, each showing its title, skills, a Status dropdown and an Assignee dropdown](docs/screenshots/task-list.png)
+![The task list with three tasks and their subtasks, each row showing a title, skills, a Status dropdown and an Assignee dropdown, with subtasks indented under their parents](docs/screenshots/task-list.png)
 
-The Create task page. Skills are optional, and a new task starts unassigned.
+The Create Task(s) page, laid out like the brief's wireframe. Each box has an Add Subtask button, subtasks nest to any depth up to 10 levels, and one Save button sends the whole tree. Skills are optional, and every new task starts unassigned.
 
-![The Create task page with a title filled in and the Backend skill ticked](docs/screenshots/create-task.png)
+![The Create Task(s) page with Task 1 and nested boxes numbered Subtask 1.1, 1.1.1, 1.1.2 and 1.2, each with a title, skill checkboxes, Add Subtask and Remove buttons](docs/screenshots/create-task.png)
 
-On a phone, each task is a card.
+On a phone, each task is a card, and subtask cards are indented.
 
-<img src="docs/screenshots/task-list-phone.png" alt="The task list on a 375 pixel wide screen, with each task shown as a card" width="300">
+<img src="docs/screenshots/task-list-phone.png" alt="The task list on a 375 pixel wide screen, with each task shown as a card and subtask cards indented under their parents" width="300">
 
 ## Contents
 
@@ -27,10 +27,12 @@ On a phone, each task is a card.
 - [Project layout](#project-layout)
 - [Database design](#database-design)
 - [The skill rule](#the-skill-rule)
+- [The subtask rule](#the-subtask-rule)
 - [Migrations](#migrations)
 - [API](#api)
 - [Tests](#tests)
 - [Design decisions](#design-decisions)
+- [Assumptions](#assumptions)
 - [Dependencies](#dependencies)
 
 ## Run the app with Docker Compose
@@ -140,11 +142,13 @@ A request passes through three layers:
 
 1. `routes.ts` checks the path and body with Zod and returns `VALIDATION_ERROR` for anything invalid.
 2. `queries.ts` runs plain SQL with `pg`. Every write runs in one `READ COMMITTED` transaction.
-3. PostgreSQL stores the data and enforces every rule that must always hold: keys, constraints, and the skill rule. Triggers check the skill rule when the transaction commits.
+3. PostgreSQL stores the data and enforces every rule that must always hold: keys, constraints, the skill rule, and the subtask rule. Triggers check the skill rule when the transaction commits, and the subtask rule at each statement.
 
-The API does not repeat these rules in TypeScript. When the database refuses a write, the API turns the refusal into a stable error code, such as `SKILL_MISMATCH`.
+The API does not repeat these rules in TypeScript. When the database refuses a write, the API turns the refusal into a stable error code, such as `SKILL_MISMATCH` or `SUBTASKS_NOT_DONE`.
 
-[The skill rule](#the-skill-rule) explains the triggers and their locks. [API](#api) lists the endpoints and error codes. [Design decisions](#design-decisions) gives the reason for each choice.
+A subtask is a row in `tasks` with a `parent_id`. The API takes a whole tree in one `POST` and saves it in one transaction. `GET /api/tasks/:id` returns a task with its subtree, and `GET /api/tasks` returns every task flat, which the list page arranges into the tree.
+
+[The skill rule](#the-skill-rule) and [the subtask rule](#the-subtask-rule) explain the triggers and their locks. [API](#api) lists the endpoints and error codes. [Design decisions](#design-decisions) gives the reason for each choice.
 
 ## Project layout
 
@@ -179,7 +183,9 @@ frontend/
   src/api/                  client.ts (fetch and error handling), queries.ts (TanStack Query hooks), types.ts
   src/ui/                   AppLayout (with the screen reader announcements), and small display parts: skill chips, loading, empty and error states
   src/tasks/                the task pages; TaskRow.tsx (the status and assignee dropdowns); eligibility.ts (who may be assigned);
-                            TaskFields.tsx (a task's title and skills); taskDraft.ts (the title rules and the request body)
+                            taskTree.ts (the list's order, with each subtask under its parent);
+                            TaskFields.tsx (a task's title and skills); TaskDraftEditor.tsx (one box of the create form,
+                            which renders its own subtasks); taskDraft.ts (the draft tree, the title rules and the request body)
   src/styles/               tokens.css (colours, spacing, type) and global.css
   tests/unit/               tests for code without React, such as the API client
   tests/component/          Vitest and Testing Library tests that use the app as a user does, with MSW faking the API
@@ -196,6 +202,7 @@ erDiagram
 	tasks ||--o{ task_skills : requires
 	skills ||--o{ task_skills : "required by"
 	developers |o--o{ tasks : "assigned to"
+	tasks |o--o{ tasks : "parent of"
 
 	developers {
 		serial id PK
@@ -210,6 +217,7 @@ erDiagram
 		varchar title
 		task_status status
 		integer assignee_id FK
+		integer parent_id FK
 		timestamptz created_at
 		timestamptz updated_at
 	}
@@ -230,6 +238,7 @@ The tables map to the brief as follows:
 - A task has a title, a status, and any number of required skills, through `task_skills`.
 - A task has at most one assignee, `tasks.assignee_id`. A developer can be assigned many tasks.
 - `status` is the `task_status` enum, with the values `To-do`, `In Progress`, and `Done`. New tasks start as `To-do`.
+- A subtask is a row in `tasks` whose `parent_id` points to its parent task, so it has every property a task has: a title, a status, required skills, and an assignee. A task with no parent has `parent_id` NULL and is called a root task. Subtasks can have subtasks of their own, to any depth.
 
 ### Constraints
 
@@ -237,14 +246,15 @@ The tables map to the brief as follows:
 - Developer names are at most 100 characters, skill names at most 50, and task titles at most 500.
 - Names and titles must contain at least one character that is not whitespace. The database rejects an empty string, spaces only, or tabs only.
 - Each join table has a composite primary key, so a developer cannot hold the same skill twice, and a task cannot require the same skill twice.
-- Indexes on `developer_skills(skill_id)`, `task_skills(skill_id)`, and `tasks(assignee_id)` serve the reverse lookups. The composite primary keys serve lookups by developer and by task.
+- A subtask's id must be greater than its parent's id: `CHECK (parent_id < id)`. A task therefore cannot be its own parent, and the parent links cannot form a loop, because following them always reaches smaller ids and ends at a root task. Ids come from a sequence, so a parent is always numbered before the subtasks inserted after it.
+- Indexes on `developer_skills(skill_id)`, `task_skills(skill_id)`, `tasks(assignee_id)`, and `tasks(parent_id)` serve the reverse lookups. The composite primary keys serve lookups by developer and by task.
 
 ### What happens on delete
 
 | Deleted row | Effect |
 | --- | --- |
 | Developer | Their skill links are deleted. Their tasks stay and become unassigned. |
-| Task | Its required-skill links are deleted. |
+| Task | Its required-skill links are deleted, and so are its subtasks, at every depth. |
 | Skill | Developer links to the skill are deleted. The delete fails if any task requires the skill. |
 
 ### Seed data
@@ -318,7 +328,35 @@ Each check therefore starts by checking the isolation level. In a transaction th
 - table `tasks`
 - the message `The assignee skill rule requires READ COMMITTED, but this transaction is REPEATABLE READ`
 
-At those isolation levels, a transaction cannot assign a task, add or change a task's required skill, or remove or change a developer's skill. That includes deleting a developer who has skills, or a skill that a developer has, because the delete removes rows from `developer_skills`. Reads, status changes, unassigning a task, removing a task's required skill, and giving a developer a new skill still work. The app uses `READ COMMITTED` for every transaction.
+At those isolation levels, a transaction cannot assign a task, add or change a task's required skill, or remove or change a developer's skill. That includes deleting a developer who has skills, or a skill that a developer has, because the delete removes rows from `developer_skills`. Reads, unassigning a task, removing a task's required skill, and giving a developer a new skill still work. The [subtask rule](#the-subtask-rule) adds its own limits on status changes. The app uses `READ COMMITTED` for every transaction.
+
+## The subtask rule
+
+The brief says a task can only be Done when all its subtasks are Done. Migration `005_add_subtasks.sql` enforces the rule with two triggers on `tasks`:
+
+| Trigger | Refuses | Error constraint | Error detail |
+| --- | --- | --- | --- |
+| `task_done_requires_subtasks_done` | changing a task to Done while one of its direct subtasks is not Done | `task_done_requires_subtasks_done` | `subtask_ids=4,5`, the unfinished subtasks |
+| `subtask_reopen_requires_parent_not_done_on_insert` and `_on_update` | adding an unfinished subtask to a Done task, moving an unfinished task under a Done task, or changing a subtask of a Done task away from Done | `subtask_reopen_requires_parent_not_done` | `parent_id=3` |
+
+Both errors use SQLSTATE `23514` (`check_violation`) and table `tasks`.
+
+The first trigger checks direct subtasks only, but the rule holds at every depth. Every Done task's direct subtasks are Done, and each of those has Done subtasks too, so a Done task has no unfinished task anywhere below it.
+
+The second trigger keeps that true afterwards. Without it, reopening a subtask would leave its parent Done with an unfinished subtask. The triggers never change a task the user did not change: completing the last subtask does not complete the parent, and the database refuses to reopen a subtask instead of reopening its parent. To reopen a subtask of a Done task, reopen the parent first.
+
+The triggers are ordinary `AFTER` row triggers, not deferred ones, so a refused change fails at its own statement. They run after the whole statement, so one `UPDATE` can complete a parent and its subtasks together.
+
+### Why the subtask checks take locks
+
+Two transactions can break the rule together. One completes a parent while the other reopens one of its subtasks, or adds a new one. Each would see the other's change only after it commits.
+
+- The `UPDATE` that completes a parent locks the parent row, then the trigger reads the subtasks.
+- The subtask trigger locks the parent row with `SELECT ... FOR SHARE` before it reads the parent's status.
+
+These two locks conflict, so the second transaction waits until the first one finishes. At `READ COMMITTED` it then reads the committed change and refuses its own. The trigger that completes a parent locks no subtask rows, so the two checks cannot deadlock. Two subtasks of one parent take `FOR SHARE` locks, which do not conflict with each other, so they can change at the same time. `backend/tests/subtasks.test.ts` reproduces each race in both orders with two connections, and the race tests fail when the `FOR SHARE` lock is removed.
+
+Like the skill rule, both triggers require `READ COMMITTED` and fail with SQLSTATE `0A000` otherwise. At other isolation levels, a transaction cannot complete a task, add a subtask, move a task under a parent, or reopen a subtask. It can still create root tasks and change any status except to Done.
 
 ## Migrations
 
@@ -329,7 +367,7 @@ At those isolation levels, a transaction cannot assign a task, add or change a t
 - It holds a PostgreSQL advisory lock while it runs, so two runners cannot apply the same migration at once.
 - It refuses to run when an applied migration was edited or deleted, when two files share a number, when a new file is numbered before one that is already applied, or when a file name does not look like `001_lowercase_words.sql`.
 
-To change the schema, add a new file named like `005_describe_the_change.sql`. Never edit a migration that is already on `main`.
+To change the schema, add a new file named like `006_describe_the_change.sql`. Never edit a migration that is already on `main`.
 
 ## API
 
@@ -360,12 +398,13 @@ A task has this shape:
   "status": "To-do",
   "skills": [{ "id": 2, "name": "Backend" }, { "id": 1, "name": "Frontend" }],
   "assignee": null,
+  "parentId": null,
   "createdAt": "2026-12-10T02:00:00.000Z",
   "updatedAt": "2026-12-10T02:00:00.000Z"
 }
 ```
 
-`status` is `To-do`, `In Progress` or `Done`. `assignee` is `null` or `{ "id", "name" }`. `skills` is sorted by name. Times are UTC in ISO 8601.
+`status` is `To-do`, `In Progress` or `Done`. `assignee` is `null` or `{ "id", "name" }`. `parentId` is the parent task's id for a subtask, and `null` for a root task. `skills` is sorted by name. Times are UTC in ISO 8601.
 
 ```http
 POST /api/tasks
@@ -375,21 +414,71 @@ Content-Type: application/json
 
 201 Created
 Location: /api/tasks/7
-(the task, as above)
+(the task, as above, with "subtasks": [])
 ```
 
-The body accepts two fields:
+The body accepts three fields:
 
 - `title` (required): whitespace at either end is removed. The rest must be 1 to 500 characters, must contain something other than whitespace, and must not contain a NUL character.
 - `skillIds` (optional): the ids of the skills the task requires. Leaving it out is the same as `[]`. A repeated id is stored once.
+- `subtasks` (optional): a list of subtasks, each with the same three fields. Leaving it out is the same as `[]`.
 
-Any other field, including `assigneeId` and `status`, is rejected: a new task always starts as an unassigned To-do task. If a skill id does not exist, nothing is created and the response is:
+Any other field, including `assigneeId` and `status`, is rejected: every new task and subtask starts as an unassigned To-do task. A request saves the whole tree in one transaction. If any part is invalid, nothing is created.
+
+A request creates at most 100 tasks, counting subtasks, and nests subtasks at most 10 levels deep, counting the root task as level 1. A request past either limit returns `VALIDATION_ERROR`. These limits are assumptions, because the brief sets none. They keep one request small and quick to save.
+
+```http
+POST /api/tasks
+Content-Type: application/json
+
+{
+  "title": "Launch the profile page",
+  "skillIds": [1],
+  "subtasks": [
+    { "title": "Design the form" },
+    { "title": "Build the API", "skillIds": [2], "subtasks": [{ "title": "Write the query", "skillIds": [2] }] }
+  ]
+}
+
+201 Created
+Location: /api/tasks/7
+```
+
+```json
+{
+  "id": 7,
+  "title": "Launch the profile page",
+  "status": "To-do",
+  "skills": [{ "id": 1, "name": "Frontend" }],
+  "assignee": null,
+  "parentId": null,
+  "createdAt": "2026-12-10T02:00:00.000Z",
+  "updatedAt": "2026-12-10T02:00:00.000Z",
+  "subtasks": [
+    { "id": 8, "title": "Design the form", "parentId": 7, "skills": [], "subtasks": [], "...": "the other task fields" },
+    {
+      "id": 9,
+      "title": "Build the API",
+      "parentId": 7,
+      "skills": [{ "id": 2, "name": "Backend" }],
+      "subtasks": [{ "id": 10, "title": "Write the query", "parentId": 9, "subtasks": [], "...": "the other task fields" }],
+      "...": "the other task fields"
+    }
+  ]
+}
+```
+
+An invalid field in a subtask is reported with its path, for example `subtasks.1.subtasks.0.title`. If a skill id does not exist anywhere in the tree, nothing is created and the response lists every missing id once:
 
 ```json
 { "error": { "code": "UNKNOWN_SKILL", "message": "Skill 99 does not exist", "details": { "skillIds": [99] } } }
 ```
 
-`GET /api/tasks/:id` returns one task in the same shape, and `GET /api/tasks` returns a list of them.
+`GET /api/tasks/:id` returns one task with its subtasks, at every depth, in the same shape as the `POST` response. For a subtask, it returns that subtask and the subtasks below it. Subtasks are listed in the order they were created.
+
+`GET /api/tasks` returns every task, root tasks and subtasks alike, as one flat list in creation order, without `subtasks`. A client builds the hierarchy from `parentId`.
+
+Subtasks can only be added when their tree is created. No endpoint adds a subtask to an existing task, moves a subtask, or deletes a task, because the brief does not ask for them.
 
 #### Assigning a task and changing its status
 
@@ -420,7 +509,21 @@ Both changes are saved together or not at all. The developer must have every ski
 }
 ```
 
-A developer id that does not exist returns `UNKNOWN_DEVELOPER`.
+A developer id that does not exist returns `UNKNOWN_DEVELOPER`. A subtask is assigned by its own required skills, not its parent's.
+
+`PATCH` returns the task without `subtasks`. The [subtask rule](#the-subtask-rule) adds two refusals. Changing a task to Done while a subtask is not Done returns:
+
+```json
+{
+  "error": {
+    "code": "SUBTASKS_NOT_DONE",
+    "message": "Every subtask must be Done first. Not Done: 8, 10",
+    "details": { "subtaskIds": [8, 10] }
+  }
+}
+```
+
+`details.subtaskIds` lists the direct subtasks that are not Done. Changing a Done subtask of a Done task to To-do or In Progress returns `PARENT_TASK_DONE`, with the parent's id in `details.parentId`. Reopen the parent first, then the subtask. The API never completes or reopens a task that the request did not name.
 
 ### Skills
 
@@ -495,6 +598,8 @@ Clients should branch on `code`, which is stable. `message` is for people and ca
 | `UNKNOWN_SKILL` | 422 | A skill id in the body does not exist. `details.skillIds` lists the missing ids |
 | `UNKNOWN_DEVELOPER` | 422 | The `assigneeId` in the body does not exist |
 | `SKILL_MISMATCH` | 422 | The developer lacks a skill the task requires. `details.missingSkills` lists the missing skills by name |
+| `SUBTASKS_NOT_DONE` | 422 | The task cannot be Done while some of its subtasks are not Done. `details.subtaskIds` lists them |
+| `PARENT_TASK_DONE` | 422 | The subtask cannot be reopened while its parent task is Done. `details.parentId` names the parent |
 | `INTERNAL_ERROR` | 500 | Anything unexpected. The server logs the cause; the response never includes it |
 
 ### Health check
@@ -507,14 +612,16 @@ The tests use Vitest and run against a real PostgreSQL server, not a mock. Each 
 
 | File | Covers |
 | --- | --- |
-| `schema.test.ts` | Tables, keys, foreign keys, constraints, the status enum, delete behaviour, timestamps, and indexes |
+| `schema.test.ts` | Tables, keys, foreign keys, constraints, the status enum, delete behaviour, timestamps, indexes, and the behaviour left to the application, such as explicit ids that must number a parent first |
 | `seed.test.ts` | The seeded developers and skills, and running the seed a second time |
-| `migrate.test.ts` | Order, rollback on failure, each refusal, and two runners at once |
+| `migrate.test.ts` | Order, rollback on failure, each refusal, two runners at once, and upgrading a database that has tasks from migration `004` to `005` |
 | `assignee-skills.test.ts` | Each path of the skill rule, commit-time checking, two-connection races, and the refusal at other isolation levels |
+| `subtasks.test.ts` | Parent links three levels deep, a missing parent, a task as its own parent, a loop, deleting a subtree, the skill rule on a subtask, completing a task at every depth, reopening or adding a subtask under a Done task, each race in both orders, two subtasks changing at once, and the refusal at other isolation levels |
 | `config.test.ts` | Reading `DATABASE_URL` and `PORT`, and the startup error when they are missing or invalid |
 | `api/app.test.ts` | The health check, including a 503 within seconds when every connection is busy, a failed query returning `INTERNAL_ERROR` without its cause, and the error response for an unknown route, a path that is not valid percent-encoding, and each kind of unreadable request body |
 | `api/skills.test.ts` | Listing skills, one skill with its developers, a missing skill, and each kind of invalid id |
 | `api/tasks-create-read.test.ts` | Creating a task, each kind of invalid body, unknown skills, rollback, connection reuse after failures, and reading one task or all tasks |
+| `api/tasks-subtasks.test.ts` | Creating a tree three levels deep with skills on each task, the depth and size limits at and past each limit, invalid subtasks with their paths, an unknown skill deep in the tree rolling back everything, reading a tree and a subtree, the flat list with `parentId`, both new refusals, completing a tree from the bottom up, assigning a subtask by its own skills, and a subtask reopened by another connection while a request waits to complete its parent |
 | `api/tasks-update.test.ts` | Assigning, unassigning, refusing an unqualified or unknown developer, each status, both changes together, invalid bodies, a skill removed by another connection before the assignment commits, two assignments to one developer at once, and a database whose default isolation level is `REPEATABLE READ` |
 | `api/developers.test.ts` | Listing developers with their skills, one developer with their tasks, a missing developer, and an invalid id |
 
@@ -528,13 +635,15 @@ The frontend's tests live in `frontend/tests`. Unit and component tests run with
 | --- | --- |
 | `unit/client.test.ts` | The API client: a successful reply, the API's error body, a proxy's 502, an HTML error page, an unexpected JSON body, and a request that gets no reply |
 | `unit/eligibility.test.ts` | Who may be assigned: only developers with every required skill, everyone for a task without skills, skills matched by id, and the current assignee always kept |
-| `unit/taskDraft.test.ts` | The title rules: blank titles, including U+0085, the 500-character limit after trimming, the NUL character, and the trimmed request body |
+| `unit/taskTree.test.ts` | The list order: each subtask after its parent at every depth, siblings kept in API order, and a subtask whose parent is missing shown as a root task |
+| `unit/taskDraft.test.ts` | The title rules: blank titles, including U+0085, the 500-character limit after trimming, and the NUL character; the nested, trimmed request body; adding, changing and removing drafts at any depth; checking every title in the tree; and following an API error path to the right draft |
 | `component/App.test.tsx` | Each route, the navigation links and which one is current, the not found page, and the skip link |
-| `component/TaskListPage.test.tsx` | Each task's title, skills, status and assignee in API order, the task count, and the loading, empty and error states, including Try again and an unreachable server |
-| `component/TaskUpdates.test.tsx` | The assignee options per task, the exact `PATCH` body for a status change, an assignment and an unassignment, the dropdowns while a save runs, each refusal message, the reloads after a refusal, a save on one row that must not stop a reload started by another, and a failed developer list |
-| `component/CreateTaskPage.test.tsx` | The skills offered, the exact `POST` body with and without skills, the title checks and where focus goes, one request for repeated submits, the API's validation and unknown skill errors, error details in an unexpected shape, an unreachable server, a failed skills load, and the one-time created message, announced through a region that was on the page before the save |
+| `component/TaskListPage.test.tsx` | Each task's title, skills, status and assignee in API order, subtasks under their parents with their depth and the hidden "subtask of" text, the task count, and the loading, empty and error states, including Try again and an unreachable server |
+| `component/TaskUpdates.test.tsx` | The assignee options per task, the exact `PATCH` body for a status change, an assignment and an unassignment, the dropdowns while a save runs, each refusal message, including unfinished subtasks and a Done parent, the reloads after a refusal, a save on one row that must not stop a reload started by another, and a failed developer list |
+| `component/CreateTaskPage.test.tsx` | The wireframe's heading, boxes and buttons; adding nested subtasks with focus on each new title and the exact nested `POST` body; removing a subtask with its subtasks, the renumbering and where focus goes; checking every subtask's title; an API error on the subtask its path names, and one with no field; an unknown skill marked on the subtask that chose it; every subtask kept after a failed save; Add Subtask hidden at the 10th level; the skills offered, the exact `POST` body with and without skills, the title checks and where focus goes, one request for repeated submits, the API's validation and unknown skill errors, error details in an unexpected shape, an unreachable server, a failed skills load, and the one-time created message, announced through a region that was on the page before the save |
 | `e2e/task-list.spec.ts` | Tasks stored in PostgreSQL appear in the list and survive a reload, the empty state, no serious accessibility violations on desktop and on a phone, and the card layout at 320 and 375 pixels wide |
 | `e2e/task-updates.spec.ts` | Changes saved through the dropdowns survive a reload, only qualified developers are offered for a Frontend, a Backend and a Frontend and Backend task, a skill removed in SQL after the page loaded leads to a refusal and an updated list, and a keyboard-only status change keeps focus |
+| `e2e/subtasks.spec.ts` | A three-level tree built in the form is stored, read back as a tree, and listed under its parents after a reload; each subtask offers only developers with its own skills and keeps an assignment after a reload; Done is refused until every subtask is Done, a tree is completed from the bottom up, and a subtask of a Done task cannot be reopened until the parent is; a form five levels deep has no serious accessibility violations and fits at 1280 and 320 pixels |
 | `e2e/create-task.spec.ts` | A task created in the form is stored with its skills and listed after a reload, a task without skills, a blank title stopped in the browser, no serious accessibility violations on desktop and on a phone, no sideways scrolling at 320 pixels, and a keyboard-only journey that creates a task, assigns it and changes its status |
 
 ## Design decisions
@@ -554,8 +663,13 @@ The frontend's tests live in `frontend/tests`. Unit and component tests run with
 - **Linting.** `npm run lint` runs typescript-eslint's type-aware recommended rules. The rules against using `any` values are off in `tests/` only: Supertest types `response.body` as `any`, and the test's assertions are what check it, so a cast would only pretend. In `src` they stay on, and they pass, so every request body is parsed before use. Unused parameters that start with `_` are allowed, as in `tsconfig.json`, because Express needs an error handler to declare four parameters.
 - **Each resource has a `routes.ts` and a `queries.ts`.** `routes.ts` parses the request, calls a query and sends the response. `queries.ts` holds the SQL. There is no service layer between them, because a service would only pass calls through. A task service arrives in Part 5, when creating a task first asks the LLM for its skills.
 - **Related rows come back as JSON from PostgreSQL.** Each list query nests a developer's skills, or a skill's developers, with `json_agg` in a subquery, so one request is one query, not one query per row. A developer or skill with nothing related gets `[]`.
-- **Every write runs in one transaction at `READ COMMITTED`.** `withTransaction` opens the transaction with the isolation level named explicitly, so a different default on the server cannot turn off the skill rule's checks. Creating a task inserts the task and its skills together, so a failure leaves nothing behind. The connection always goes back to the pool, and a connection whose rollback fails is closed instead of reused.
+- **Every write runs in one transaction at `READ COMMITTED`.** `withTransaction` opens the transaction with the isolation level named explicitly, so a different default on the server cannot turn off the skill rule's checks. Creating a task inserts the task, its skills and its subtasks together, so a failure leaves nothing behind. The connection always goes back to the pool, and a connection whose rollback fails is closed instead of reused.
 - **The database decides the skill rule, and the API reports its decision.** The API does not check skills before it writes. A check in TypeScript would repeat the rule, and it could not see a change another transaction makes between that check and the commit. Instead the API maps the database's refusal (SQLSTATE `23514`, constraint `task_assignee_has_required_skills`) to `SKILL_MISMATCH`, with the missing skills read from the error's detail. A test removes Alice's skill from another connection while her assignment waits to commit, and the API still answers `SKILL_MISMATCH`.
+- **A subtask is a row in `tasks`, not a separate table.** A subtask has every property a task has, so a separate table would repeat every column, and the skill rule, the status dropdown and the assignee dropdown would need a second version. One table with `parent_id` keeps one rule and one code path.
+- **A Done task's subtasks cannot be reopened.** The brief says a task can be Done only when all its subtasks are Done, and it does not say what happens when a subtask is reopened later. There were three choices: refuse, reopen the parent and every Done task above it, or allow it and break the rule. Refusing keeps the rule true at all times and never changes a task the user did not touch. The cost is one extra step: to reopen a subtask, the user reopens its parent first, and the error says so.
+- **Creating a tree checks every subtask before it answers.** The API inserts every task and links every skill, collecting unknown skill ids as it goes, then answers `UNKNOWN_SKILL` with all of them and rolls back. A user who mistyped two ids hears about both in one reply.
+- **The task list is flat, and one task comes back as a tree.** `GET /api/tasks` keeps its Part 3 shape, plus `parentId`, so the list page is still one query, and existing clients keep working. `GET /api/tasks/:id` reads the task's subtree with one recursive query and builds the tree in TypeScript.
+- **The depth limit is part of the schema.** The Zod schema for level 10 accepts only an empty `subtasks` list, so a deeper request fails with a path to the level that went too deep. A body of 100 KB could hold thousands of nested levels, and the schema stops reading at level 10 instead of walking all of them.
 - **A status change does not write the assignee column.** `PATCH` updates only the columns in the body. The skill rule's trigger fires whenever `assignee_id` is written, even with the same value, and its check locks the developer row. Leaving the column out means a status change never waits on that lock.
 - **Unknown skills are found in the same statement that links them.** The insert into `task_skills` selects only skills that exist and returns their ids, so the API can name every missing id without a separate query. The foreign key still guarantees that no link to a missing skill is stored.
 - **The API checks the title before the database does.** Zod rejects a blank or too-long title with a message about the field, and the database check stays as the final guard. PostgreSQL's `[:space:]` includes U+0085, the next-line character, and JavaScript's `\s` does not. The title rule therefore adds U+0085 to its whitespace. Every title the database would reject as blank therefore fails in Zod first.
@@ -566,16 +680,36 @@ The frontend's tests live in `frontend/tests`. Unit and component tests run with
 - **The frontend calls the API on its own address.** Every request goes to a relative `/api` path. The Vite dev server forwards those paths to the backend, so the API needs no CORS headers and no backend address is built into the frontend's files.
 - **TanStack Query holds the data from the API, and no other store does.** Everything the pages share comes from the API, so a cache of API replies is the only shared state. Form fields stay in the component that shows them.
 - **The list offers only qualified developers, and the API still decides.** The frontend compares skill ids to build each task's assignee options. The current assignee always stays in the list, so the dropdown never shows a value it does not contain. A developer can lose a skill after the page loads. The API then refuses with `SKILL_MISMATCH`, the row says which skills are missing, and the page reloads the tasks and the developers.
+- **The list shows subtasks under their parents, in one table.** The API lists every task flat with its `parentId`, and the page puts each subtask right after its parent, indented one step per level. On a phone, each card is indented instead, up to three steps, so deep trees still fit at 320 pixels. Each subtask's title cell ends with the hidden text ", subtask of" and the parent's title, because indentation alone means nothing to a screen reader. Each subtask has its own status and assignee dropdowns, with the same rules as any task. A subtask whose parent is missing from the list is shown as a root task, so no task disappears.
+- **Done stays selectable on a task with unfinished subtasks.** The list could hide or disable Done, as it hides unqualified developers. A disabled option in a native dropdown cannot say why it is disabled, and screen readers announce it poorly. Instead, the API refuses, the dropdown returns to the saved status, and the row says "Finish its 2 unfinished subtasks first." The message names the next step, and the database decides either way.
 - **A change is shown as saved only after the API accepts it.** While a save runs, the dropdown shows the new value and ignores further changes, and a screen reader hears "Saving". The dropdown is marked `aria-disabled` rather than `disabled`, because a disabled element loses keyboard focus. When the API accepts the change, the row shows the task the API returned. When it refuses, the dropdown returns to the saved value and the reason appears under it.
 - **Screen reader messages go into regions that are already on the page.** Screen readers often stay silent when a live region appears with its text already inside. So each row keeps an empty status region and puts "Saving" into it, and the layout keeps one region for messages that outlive a page change. After a save, the create page writes "Task created" into the layout's region, then opens the task list. The layout clears the message after 7 seconds, so a screen reader user does not find it later.
+- **The create form is one recursive component.** `TaskDraftEditor` shows one task's fields and buttons, then renders itself for each subtask. The page keeps the whole tree in one piece of state, and pure functions in `taskDraft.ts` add, change and remove a draft by its key. Each draft gets a key from a counter when it is created, so React keeps each box's state when a sibling is removed. The counter is used instead of `crypto.randomUUID`, which browsers offer only on HTTPS and localhost, so the form also works when the app is opened by a LAN address.
+- **Labels follow the wireframe.** The heading is "Create Task(s)", each box has "Add Subtask", and the one submit button is "Save". Each box is a `fieldset` named after its number, such as "Subtask 1.2.1". The Add Subtask and Remove buttons carry the same number in hidden text, so a screen reader hears "Add Subtask to Subtask 1.2" instead of several identical buttons.
+- **Focus follows the change.** Add Subtask moves focus to the new subtask's title. Remove moves focus to the parent's Add Subtask button, because the removed box and its buttons no longer exist.
+- **Errors land on the box they belong to.** Errors are stored by draft key. The form checks every title before sending, marks each blank one, and moves focus to the first. An API error path such as `subtasks.1.subtasks.0.title` is followed through the tree to the box it names. An unknown skill is shown on each box that chose it. An error with no field, such as too many tasks, appears at the top of the form. A failed save keeps every box and everything typed.
+- **The form stops offering Add Subtask at the limits.** At the 10th level, and once the form holds 100 tasks, Add Subtask is hidden, so the form cannot build a tree the API would refuse.
+- **Deep trees fit a phone.** On a narrow screen, subtask boxes keep only a left border, and indentation stops after the third level. At 320 pixels wide, a tree 10 levels deep still fits without being cut off.
 - **The form checks the title with the API's rules before sending.** The title is trimmed, must contain a visible character, must be at most 500 characters, and must not contain a NUL character. The form also treats U+0085 as a space, as PostgreSQL does. The API checks the same rules, and its messages appear on the matching field if the two ever disagree.
-- **One submit sends one request.** The form records a save in progress before React redraws, so a double click or a second Enter cannot send a second `POST`. If the save fails, the form keeps the title and skills, so nothing typed is lost.
+- **One submit sends one request.** The form records a save in progress before React redraws, so a double click or a second Enter cannot send a second `POST`. If the save fails, the form keeps every title, skill and subtask, so nothing typed is lost.
 - **nginx looks up the API's address on each request.** nginx starts even when the API is down, and it finds the API again after the API container restarts with a new address. A connection to the API gives up after 3 seconds, so a request never waits for nginx's default of 60 seconds while the API is stopped.
 - **Every page URL returns the app.** nginx answers any path that is not a file with `index.html`, so a reload or a direct link to `/tasks/new` works. Files under `/assets/` have a content hash in their names, so the browser may cache them for a year. `index.html` is never cached, so a new build reaches the browser at once.
 - **An unreachable server has one message.** Through the dev server or nginx, a stopped API answers with a 502 or a 504 and an empty or HTML body, not a network failure. The client treats any reply that is not the API's JSON error format, and any request that gets no reply, as "Can't reach the server".
 - **The end-to-end tests never share a server or a database with development.** They use their own ports and their own database, and Playwright refuses to reuse a server already running, so they cannot write into `taskapp`.
 - **Plain CSS with CSS Modules and design tokens.** Each component has a `.module.css` file whose class names Vite makes unique, and `tokens.css` holds the colours, spacing, type sizes and focus ring as CSS custom properties. Vite supports this with no extra package, and the app is small enough that a CSS framework would add more than it saves.
 - **The API sets `updated_at`, not the database.** Every `PATCH` sets `updated_at = now()`, the time its transaction started. A database trigger could do the same, but the API is the only writer, and keeping it in the `UPDATE` keeps the behaviour visible in one place.
+
+## Assumptions
+
+The brief leaves these points open. Each one is a choice this app makes, and the linked section gives the reason.
+
+- **A save creates one task and its subtasks.** The wireframe shows one top-level box, "New Task Component 1", and only Add Subtask buttons, so the Create Task(s) page builds one task with any number of subtasks. "Task(s)" refers to that task and its subtasks. Several separate top-level tasks need several saves.
+- **Subtasks are nested at most 10 levels deep, and one save creates at most 100 tasks.** The brief sets no limit. The limits keep one request small, and the form stops offering Add Subtask at either one. See [Tasks](#tasks).
+- **Done applies to direct subtasks, and so to every level below.** A task can be Done only when its direct subtasks are Done. Each of those can be Done only when its own subtasks are Done, so a Done task has no unfinished task anywhere below it. See [The subtask rule](#the-subtask-rule).
+- **A subtask of a Done task cannot be reopened.** The brief does not say what happens when a subtask is reopened after its parent is Done. The app refuses with `PARENT_TASK_DONE`, so Done keeps its meaning, and the user reopens the parent first. See [Design decisions](#design-decisions).
+- **Nothing changes a task the user did not change.** Completing the last subtask does not complete its parent, and nothing reopens a parent automatically.
+- **A new subtask starts as an unassigned To-do task, like any new task.** It is assigned and its status is changed from the task list, by its own required skills.
+- **Subtasks are added only when their tree is created.** The brief asks for subtasks on the creation page only, so no endpoint adds a subtask to an existing task, moves a subtask to another parent, or deletes a task. Deleting a task in the database deletes its subtasks.
 
 ## Dependencies
 

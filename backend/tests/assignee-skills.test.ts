@@ -449,11 +449,11 @@ describe("committed transactions", () => {
       await first.query("COMMIT");
 
       await first.query("BEGIN ISOLATION LEVEL REPEATABLE READ");
-      await first.query("UPDATE tasks SET status = 'Done' WHERE id = $1", [task]);
+      await first.query("UPDATE tasks SET status = 'In Progress' WHERE id = $1", [task]);
       await first.query("COMMIT");
 
       const { rows } = await db.query("SELECT status FROM tasks WHERE id = $1", [task]);
-      expect(rows[0]).toEqual({ status: "Done" });
+      expect(rows[0]).toEqual({ status: "In Progress" });
       expect(await assigneeOf(task)).toBe("Alice");
     });
   });

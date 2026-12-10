@@ -20,6 +20,9 @@ export type Task = {
   status: TaskStatus;
   skills: Skill[];
   assignee: DeveloperRef | null;
+  parentId: number | null;
   createdAt: Date;
   updatedAt: Date;
 };
+
+export type TaskTree = Task & { subtasks: TaskTree[] };

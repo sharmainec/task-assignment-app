@@ -1,4 +1,4 @@
-import { useId, useState, type ChangeEvent } from "react";
+import { useId, useState, type ChangeEvent, type CSSProperties } from "react";
 import { ApiError } from "../api/client";
 import { useUpdateTask } from "../api/queries";
 import { TASK_STATUSES, type Developer, type Task, type TaskChange, type TaskStatus } from "../api/types";
@@ -6,7 +6,7 @@ import { SkillChips } from "../ui/SkillChips";
 import { assigneeOptions } from "./eligibility";
 import styles from "./TaskListPage.module.css";
 
-type Props = { task: Task; developers: Developer[] | undefined };
+type Props = { task: Task; depth: number; parent: Task | undefined; developers: Developer[] | undefined };
 
 function refusalMessage(error: Error, change: TaskChange, developers: Developer[] | undefined): string {
   if (!(error instanceof ApiError)) return "Something went wrong. Try again.";
@@ -16,12 +16,19 @@ function refusalMessage(error: Error, change: TaskChange, developers: Developer[
     const missing = Array.isArray(details?.missingSkills) ? details.missingSkills.join(", ") : "a required skill";
     return `${name} is missing ${missing}. Pick someone else.`;
   }
+  if (error.code === "SUBTASKS_NOT_DONE") {
+    const details = error.details as { subtaskIds?: unknown } | undefined;
+    const count = Array.isArray(details?.subtaskIds) ? details.subtaskIds.length : 0;
+    if (count === 1) return "Finish its unfinished subtask first.";
+    return count > 1 ? `Finish its ${count} unfinished subtasks first.` : "Finish its subtasks first.";
+  }
+  if (error.code === "PARENT_TASK_DONE") return "Its parent task is Done. Reopen the parent first.";
   if (error.code === "UNKNOWN_DEVELOPER") return "That developer no longer exists. Pick someone else.";
   if (error.code === "NOT_FOUND") return "This task no longer exists. Reload the page.";
   return error.message;
 }
 
-export function TaskRow({ task, developers }: Props) {
+export function TaskRow({ task, depth, parent, developers }: Props) {
   const update = useUpdateTask();
   const errorId = useId();
   const [pending, setPending] = useState<TaskChange>();
@@ -54,9 +61,12 @@ export function TaskRow({ task, developers }: Props) {
   const assigneeError = failed && "assigneeId" in failed ? message : undefined;
 
   return (
-    <tr role="row" className={styles.row} aria-busy={saving}>
+    <tr role="row" className={styles.row} style={{ "--depth": depth } as CSSProperties} aria-busy={saving}>
       <td role="cell" className={styles.title}>
-        {task.title}
+        <span className={parent ? `${styles.titleText} ${styles.subtask}` : styles.titleText}>
+          {task.title}
+          {parent && <span className="visually-hidden">, subtask of {parent.title}</span>}
+        </span>
       </td>
       <td role="cell" data-label="Skills">
         <SkillChips skills={task.skills} />

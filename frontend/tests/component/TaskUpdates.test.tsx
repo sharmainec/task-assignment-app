@@ -173,6 +173,49 @@ describe("updating a task from the list", () => {
     await waitFor(() => expect(recorded.taskLoads).toBe(2));
   });
 
+  it.each([
+    [{ subtaskIds: [3] }, "Finish its unfinished subtask first."],
+    [{ subtaskIds: [3, 4] }, "Finish its 2 unfinished subtasks first."],
+  ])("when subtasks are unfinished, refuses Done with %o and keeps the saved status", async (details, message) => {
+    const parent = task({ id: 1, title: "Launch the profile page" });
+    const recorded = serve([parent, task({ id: 3, title: "Build the API", parentId: 1 })], () =>
+      HttpResponse.json({ error: { code: "SUBTASKS_NOT_DONE", message: "Every subtask must be Done first", details } }, { status: 422 }),
+    );
+    const user = userEvent.setup();
+    renderApp("/");
+    const { status } = await selects("Launch the profile page");
+
+    await user.selectOptions(status, "Done");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(message);
+    expect(status).toHaveDisplayValue("To-do");
+    expect(status).toHaveAccessibleDescription(message);
+    await waitFor(() => expect(recorded.taskLoads).toBe(2));
+  });
+
+  it("when the parent task is Done, refuses to reopen its subtask and says to reopen the parent", async () => {
+    const recorded = serve(
+      [
+        task({ id: 1, title: "Launch the profile page", status: "Done" }),
+        task({ id: 2, title: "Build the API", parentId: 1, status: "Done" }),
+      ],
+      () =>
+        HttpResponse.json(
+          { error: { code: "PARENT_TASK_DONE", message: "The parent task 1 is Done", details: { parentId: 1 } } },
+          { status: 422 },
+        ),
+    );
+    const user = userEvent.setup();
+    renderApp("/");
+    const { status } = await selects("Build the API, subtask of Launch the profile page");
+
+    await user.selectOptions(status, "To-do");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Its parent task is Done. Reopen the parent first.");
+    expect(status).toHaveDisplayValue("Done");
+    expect(recorded.patches).toEqual([{ status: "To-do" }]);
+  });
+
   it("when a developer no longer exists, says so and reloads the developers", async () => {
     const recorded = serve([homepage], () =>
       HttpResponse.json({ error: { code: "UNKNOWN_DEVELOPER", message: "Developer 1 does not exist" } }, { status: 422 }),

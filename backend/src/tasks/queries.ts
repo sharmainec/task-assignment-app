@@ -1,6 +1,6 @@
 import pg from "pg";
 import { ApiError } from "../errors.js";
-import type { Task } from "../types.js";
+import type { Task, TaskTree } from "../types.js";
 import type { CreateTaskInput, UpdateTaskInput } from "./schemas.js";
 
 type Queryable = pg.Pool | pg.PoolClient;
@@ -13,6 +13,7 @@ const SELECT_TASKS = `SELECT t.id, t.title, t.status,
       '[]'
     ) AS skills,
     CASE WHEN d.id IS NULL THEN NULL ELSE json_build_object('id', d.id, 'name', d.name) END AS assignee,
+    t.parent_id AS "parentId",
     t.created_at AS "createdAt",
     t.updated_at AS "updatedAt"
   FROM tasks t
@@ -28,8 +29,35 @@ export async function findTask(db: Queryable, id: number): Promise<Task | undefi
   return rows[0];
 }
 
-export async function createTask(client: pg.PoolClient, input: CreateTaskInput): Promise<Task> {
-  const { rows } = await client.query<{ id: number }>("INSERT INTO tasks (title) VALUES ($1) RETURNING id", [input.title]);
+export async function findTaskTree(db: Queryable, id: number): Promise<TaskTree | undefined> {
+  const { rows } = await db.query<Task>(
+    `WITH RECURSIVE subtree AS (
+       SELECT id FROM tasks WHERE id = $1
+       UNION ALL
+       SELECT child.id FROM tasks child JOIN subtree ON child.parent_id = subtree.id
+     )
+     ${SELECT_TASKS} WHERE t.id IN (SELECT id FROM subtree) ORDER BY t.id`,
+    [id],
+  );
+  const nodes = new Map<number, TaskTree>();
+  for (const row of rows) {
+    const node: TaskTree = { ...row, subtasks: [] };
+    nodes.set(row.id, node);
+    if (row.id !== id && row.parentId !== null) nodes.get(row.parentId)?.subtasks.push(node);
+  }
+  return nodes.get(id);
+}
+
+async function insertTaskTree(
+  client: pg.PoolClient,
+  input: CreateTaskInput,
+  parentId: number | null,
+  missingSkillIds: Set<number>,
+): Promise<number> {
+  const { rows } = await client.query<{ id: number }>("INSERT INTO tasks (title, parent_id) VALUES ($1, $2) RETURNING id", [
+    input.title,
+    parentId,
+  ]);
   const id = rows[0]!.id;
 
   const linked = await client.query<{ skill_id: number }>(
@@ -39,13 +67,23 @@ export async function createTask(client: pg.PoolClient, input: CreateTaskInput):
     [id, input.skillIds],
   );
   const found = new Set(linked.rows.map((row) => row.skill_id));
-  const missing = input.skillIds.filter((skillId) => !found.has(skillId));
-  if (missing.length > 0) {
+  for (const skillId of input.skillIds) if (!found.has(skillId)) missingSkillIds.add(skillId);
+
+  for (const subtask of input.subtasks) await insertTaskTree(client, subtask, id, missingSkillIds);
+  return id;
+}
+
+export async function createTask(client: pg.PoolClient, input: CreateTaskInput): Promise<TaskTree> {
+  const missingSkillIds = new Set<number>();
+  const id = await insertTaskTree(client, input, null, missingSkillIds);
+
+  if (missingSkillIds.size > 0) {
+    const missing = [...missingSkillIds];
     const message = missing.length === 1 ? `Skill ${missing[0]} does not exist` : `Skills ${missing.join(", ")} do not exist`;
     throw new ApiError(422, "UNKNOWN_SKILL", message, { skillIds: missing });
   }
 
-  const task = await findTask(client, id);
+  const task = await findTaskTree(client, id);
   if (!task) throw new Error(`Task ${id} was not found after it was created`);
   return task;
 }

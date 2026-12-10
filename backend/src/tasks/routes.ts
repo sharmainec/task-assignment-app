@@ -3,7 +3,7 @@ import type pg from "pg";
 import { withTransaction } from "../db/transaction.js";
 import { ApiError } from "../errors.js";
 import { IdParams } from "../http.js";
-import { createTask, findTask, listTasks, updateTask } from "./queries.js";
+import { createTask, findTaskTree, listTasks, updateTask } from "./queries.js";
 import { CreateTask, UpdateTask } from "./schemas.js";
 
 export function tasksRouter(pool: pg.Pool): Router {
@@ -21,7 +21,7 @@ export function tasksRouter(pool: pg.Pool): Router {
 
   router.get("/:id", async (req, res) => {
     const { id } = IdParams.parse(req.params);
-    const task = await findTask(pool, id);
+    const task = await findTaskTree(pool, id);
     if (!task) throw new ApiError(404, "NOT_FOUND", `Task ${id} does not exist`);
     res.json(task);
   });

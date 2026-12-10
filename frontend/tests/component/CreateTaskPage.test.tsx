@@ -2,13 +2,13 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { describe, expect, it } from "vitest";
-import type { Task } from "../../src/api/types";
+import type { CreateTaskBody, Task, TaskTree } from "../../src/api/types";
 import { renderApp } from "./renderApp";
 import { backend, frontend, server, task } from "./server";
 
 type Recorded = { posts: unknown[]; skillLoads: number };
 
-function serve(post: (body: { title: string; skillIds: number[] }) => Promise<Response> | Response): Recorded {
+function serve(post: (body: CreateTaskBody) => Promise<Response> | Response): Recorded {
   const tasks: Task[] = [];
   const recorded: Recorded = { posts: [], skillLoads: 0 };
   server.use(
@@ -18,26 +18,35 @@ function serve(post: (body: { title: string; skillIds: number[] }) => Promise<Re
       return HttpResponse.json([backend, frontend]);
     }),
     http.post("/api/tasks", async ({ request }) => {
-      const body = (await request.json()) as { title: string; skillIds: number[] };
+      const body = (await request.json()) as CreateTaskBody;
       recorded.posts.push(body);
       const response = await post(body);
-      if (response.ok) tasks.push((await response.clone().json()) as Task);
+      if (response.ok) tasks.push(...flatten((await response.clone().json()) as TaskTree));
       return response;
     }),
   );
   return recorded;
 }
 
-function created(body: { title: string; skillIds: number[] }): Response {
+function flatten({ subtasks, ...each }: TaskTree): Task[] {
+  return [each, ...subtasks.flatMap(flatten)];
+}
+
+function tree(body: CreateTaskBody, parentId: number | null, nextId: { value: number }): TaskTree {
+  const id = nextId.value++;
   const skills = [backend, frontend].filter((skill) => body.skillIds.includes(skill.id));
-  return HttpResponse.json(task({ id: 7, title: body.title, skills }), { status: 201 });
+  return { ...task({ id, title: body.title, skills, parentId }), subtasks: body.subtasks.map((each) => tree(each, id, nextId)) };
+}
+
+function created(body: CreateTaskBody): Response {
+  return HttpResponse.json(tree(body, null, { value: 7 }), { status: 201 });
 }
 
 async function openForm() {
   const user = userEvent.setup();
   renderApp("/tasks/new");
   await screen.findByRole("checkbox", { name: "Frontend" });
-  return { user, title: screen.getByRole("textbox", { name: "Title" }), save: screen.getByRole("button", { name: "Save task" }) };
+  return { user, title: screen.getByRole("textbox", { name: "Title" }), save: screen.getByRole("button", { name: "Save" }) };
 }
 
 describe("create task page", () => {
@@ -61,7 +70,7 @@ describe("create task page", () => {
     await user.click(save);
 
     expect(await screen.findByRole("heading", { level: 1, name: "Tasks" })).toBeInTheDocument();
-    expect(recorded.posts).toEqual([{ title: "Build the homepage", skillIds: [1] }]);
+    expect(recorded.posts).toEqual([{ title: "Build the homepage", skillIds: [1], subtasks: [] }]);
     expect(screen.getByText("Task created: Build the homepage", { ignore: '[role="status"]' })).toBeVisible();
     const announcer = screen.getByText("Task created: Build the homepage", { selector: '[role="status"]' });
     expect(regionsBeforeSave).toContain(announcer);
@@ -75,7 +84,7 @@ describe("create task page", () => {
     await user.type(title, "Write the release notes{Enter}");
 
     await screen.findByRole("heading", { level: 1, name: "Tasks" });
-    expect(recorded.posts).toEqual([{ title: "Write the release notes", skillIds: [] }]);
+    expect(recorded.posts).toEqual([{ title: "Write the release notes", skillIds: [], subtasks: [] }]);
   });
 
   it("shows the created message only once", async () => {
@@ -207,7 +216,7 @@ describe("create task page", () => {
     expect(alert).toHaveFocus();
     expect(title).toHaveValue("Build the homepage");
     expect(screen.getByRole("checkbox", { name: "Frontend" })).toBeChecked();
-    expect(save).toHaveTextContent("Save task");
+    expect(save).toHaveTextContent("Save");
 
     await user.click(save);
     await screen.findByRole("heading", { level: 1, name: "Tasks" });
@@ -234,6 +243,225 @@ describe("create task page", () => {
 
     await user.type(screen.getByRole("textbox", { name: "Title" }), "Write docs{Enter}");
     await screen.findByRole("heading", { level: 1, name: "Tasks" });
-    expect(recorded.posts).toEqual([{ title: "Write docs", skillIds: [] }]);
+    expect(recorded.posts).toEqual([{ title: "Write docs", skillIds: [], subtasks: [] }]);
+  });
+});
+
+describe("create task page with subtasks", () => {
+  function box(name: string): HTMLElement {
+    return screen.getByRole("group", { name });
+  }
+
+  function titleIn(name: string): HTMLElement {
+    return within(box(name)).getAllByRole("textbox", { name: "Title" })[0]!;
+  }
+
+  function addSubtaskTo(name: string): HTMLElement {
+    return within(box(name)).getByRole("button", { name: `Add Subtask to ${name}` });
+  }
+
+  function legends(): string[] {
+    return screen.getAllByRole("group", { name: /^(Task|Subtask) / }).map((group) => group.querySelector("legend")!.textContent);
+  }
+
+  it("matches the wireframe: one task box with Add Subtask and one Save button", async () => {
+    serve(created);
+    await openForm();
+
+    expect(screen.getByRole("heading", { level: 1, name: "Create Task(s)" })).toBeInTheDocument();
+    expect(legends()).toEqual(["Task 1"]);
+    expect(addSubtaskTo("Task 1")).toHaveTextContent(/^Add Subtask/);
+    expect(screen.queryByRole("button", { name: /^Remove/ })).not.toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Save" })).toHaveLength(1);
+  });
+
+  it("builds nested subtasks, moves focus to each new title, and sends the whole tree in one request", async () => {
+    const recorded = serve(created);
+    const { user, title } = await openForm();
+
+    await user.type(title, "Launch the profile page");
+    await user.click(screen.getByRole("checkbox", { name: "Frontend" }));
+    await user.click(addSubtaskTo("Task 1"));
+    expect(titleIn("Subtask 1.1")).toHaveFocus();
+    await user.keyboard("Design the form");
+    await user.click(addSubtaskTo("Task 1"));
+    await user.keyboard("Build the API");
+    await user.click(within(box("Subtask 1.2")).getAllByRole("checkbox", { name: "Backend" })[0]!);
+    await user.click(addSubtaskTo("Subtask 1.2"));
+    expect(titleIn("Subtask 1.2.1")).toHaveFocus();
+    await user.keyboard("Write the query");
+
+    expect(legends()).toEqual(["Task 1", "Subtask 1.1", "Subtask 1.2", "Subtask 1.2.1"]);
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await screen.findByRole("heading", { level: 1, name: "Tasks" });
+    expect(recorded.posts).toEqual([
+      {
+        title: "Launch the profile page",
+        skillIds: [1],
+        subtasks: [
+          { title: "Design the form", skillIds: [], subtasks: [] },
+          { title: "Build the API", skillIds: [2], subtasks: [{ title: "Write the query", skillIds: [], subtasks: [] }] },
+        ],
+      },
+    ]);
+    expect(screen.getByText("Task created: Launch the profile page, with 3 subtasks", { ignore: '[role="status"]' })).toBeVisible();
+    expect(await screen.findByRole("cell", { name: "Write the query, subtask of Build the API" })).toBeInTheDocument();
+  });
+
+  it("removes a subtask with its own subtasks, renumbers the rest, and returns focus to the parent's Add Subtask", async () => {
+    const recorded = serve(created);
+    const { user, title } = await openForm();
+
+    await user.type(title, "Root");
+    await user.click(addSubtaskTo("Task 1"));
+    await user.keyboard("First");
+    await user.click(addSubtaskTo("Subtask 1.1"));
+    await user.keyboard("Below first");
+    await user.click(addSubtaskTo("Task 1"));
+    await user.keyboard("Second");
+
+    await user.click(within(box("Subtask 1.1")).getByRole("button", { name: "Remove Subtask 1.1" }));
+
+    expect(legends()).toEqual(["Task 1", "Subtask 1.1"]);
+    expect(titleIn("Subtask 1.1")).toHaveValue("Second");
+    expect(addSubtaskTo("Task 1")).toHaveFocus();
+
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByRole("heading", { level: 1, name: "Tasks" });
+    expect(recorded.posts).toEqual([
+      { title: "Root", skillIds: [], subtasks: [{ title: "Second", skillIds: [], subtasks: [] }] },
+    ]);
+  });
+
+  it("checks every subtask's title before sending and moves focus to the first one to fix", async () => {
+    const recorded = serve(created);
+    const { user, title, save } = await openForm();
+
+    await user.type(title, "Root");
+    await user.click(addSubtaskTo("Task 1"));
+    await user.keyboard("Fine");
+    await user.click(addSubtaskTo("Subtask 1.1"));
+    await user.click(addSubtaskTo("Task 1"));
+    await user.click(save);
+
+    expect(recorded.posts).toEqual([]);
+    expect(titleIn("Task 1")).toHaveAttribute("aria-invalid", "false");
+    expect(titleIn("Subtask 1.1")).toHaveAttribute("aria-invalid", "false");
+    expect(titleIn("Subtask 1.1.1")).toHaveAttribute("aria-invalid", "true");
+    expect(titleIn("Subtask 1.2")).toHaveAttribute("aria-invalid", "true");
+    expect(titleIn("Subtask 1.1.1")).toHaveFocus();
+
+    await user.keyboard("Now filled");
+    expect(titleIn("Subtask 1.1.1")).toHaveAttribute("aria-invalid", "false");
+    expect(titleIn("Subtask 1.2")).toHaveAttribute("aria-invalid", "true");
+  });
+
+  it("shows an API validation error on the subtask its path names", async () => {
+    serve(() =>
+      HttpResponse.json(
+        {
+          error: {
+            code: "VALIDATION_ERROR",
+            message: "Request is not valid",
+            details: { issues: [{ path: "subtasks.1.subtasks.0.title", message: "Must not be blank" }] },
+          },
+        },
+        { status: 400 },
+      ),
+    );
+    const { user, title, save } = await openForm();
+
+    await user.type(title, "Root");
+    await user.click(addSubtaskTo("Task 1"));
+    await user.keyboard("First");
+    await user.click(addSubtaskTo("Task 1"));
+    await user.keyboard("Second");
+    await user.click(addSubtaskTo("Subtask 1.2"));
+    await user.keyboard("Deep");
+    await user.click(save);
+
+    await waitFor(() => expect(titleIn("Subtask 1.2.1")).toHaveAccessibleDescription(expect.stringContaining("Must not be blank") as string));
+    expect(titleIn("Subtask 1.2.1")).toHaveFocus();
+    expect(titleIn("Subtask 1.1")).toHaveAttribute("aria-invalid", "false");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("shows an API error with no field, such as too many tasks, at the top of the form", async () => {
+    serve(() =>
+      HttpResponse.json(
+        {
+          error: {
+            code: "VALIDATION_ERROR",
+            message: "Request is not valid",
+            details: { issues: [{ path: "subtasks", message: "A request can create at most 100 tasks, counting subtasks" }] },
+          },
+        },
+        { status: 400 },
+      ),
+    );
+    const { user, title, save } = await openForm();
+
+    await user.type(title, "Root");
+    await user.click(save);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("A request can create at most 100 tasks, counting subtasks");
+    expect(alert).toHaveFocus();
+  });
+
+  it("marks the unknown skill on the subtask that chose it and keeps every title", async () => {
+    serve(() =>
+      HttpResponse.json({ error: { code: "UNKNOWN_SKILL", message: "Skill 2 does not exist", details: { skillIds: [2] } } }, { status: 422 }),
+    );
+    const { user, title, save } = await openForm();
+
+    await user.type(title, "Root");
+    await user.click(within(box("Task 1")).getAllByRole("checkbox", { name: "Frontend" })[0]!);
+    await user.click(addSubtaskTo("Task 1"));
+    await user.keyboard("Child");
+    await user.click(within(box("Subtask 1.1")).getByRole("checkbox", { name: "Backend" }));
+    await user.click(save);
+
+    const childSkills = within(box("Subtask 1.1")).getByRole("group", { name: "Required skills (optional)" });
+    await waitFor(() => expect(childSkills).toHaveAccessibleDescription(expect.stringContaining("Some of the chosen skills no longer exist") as string));
+    expect(within(box("Subtask 1.1")).getByRole("checkbox", { name: "Backend" })).not.toBeChecked();
+    const rootSkills = within(box("Task 1")).getAllByRole("group", { name: "Required skills (optional)" })[0]!;
+    expect(rootSkills).not.toHaveAccessibleDescription(expect.stringContaining("no longer exist") as string);
+    expect(within(box("Task 1")).getAllByRole("checkbox", { name: "Frontend" })[0]).toBeChecked();
+    expect([titleIn("Task 1"), titleIn("Subtask 1.1")].map((input) => (input as HTMLInputElement).value)).toEqual(["Root", "Child"]);
+  });
+
+  it("keeps every subtask when the server cannot be reached", async () => {
+    serve(() => HttpResponse.error());
+    const { user, title, save } = await openForm();
+
+    await user.type(title, "Root");
+    await user.click(addSubtaskTo("Task 1"));
+    await user.keyboard("Child");
+    await user.click(addSubtaskTo("Subtask 1.1"));
+    await user.keyboard("Grandchild");
+    await user.click(save);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Can't reach the server.");
+    expect(legends()).toEqual(["Task 1", "Subtask 1.1", "Subtask 1.1.1"]);
+    expect(titleIn("Subtask 1.1.1")).toHaveValue("Grandchild");
+  });
+
+  it("stops offering Add Subtask at the tenth level", async () => {
+    serve(created);
+    const { user } = await openForm();
+
+    let name = "Task 1";
+    let number = "1";
+    for (let level = 2; level <= 10; level++) {
+      await user.click(addSubtaskTo(name));
+      number = `${number}.1`;
+      name = `Subtask ${number}`;
+    }
+
+    expect(legends()).toHaveLength(10);
+    expect(within(box(name)).queryByRole("button", { name: /^Add Subtask/ })).not.toBeInTheDocument();
+    expect(within(box(name)).getByRole("button", { name: `Remove ${name}` })).toBeInTheDocument();
   });
 });

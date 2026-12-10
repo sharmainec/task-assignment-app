@@ -10,6 +10,8 @@ export type ErrorCode =
   | "UNKNOWN_SKILL"
   | "UNKNOWN_DEVELOPER"
   | "SKILL_MISMATCH"
+  | "SUBTASKS_NOT_DONE"
+  | "PARENT_TASK_DONE"
   | "INTERNAL_ERROR";
 
 export class ApiError extends Error {
@@ -37,6 +39,24 @@ function skillMismatch(error: pg.DatabaseError): ApiError {
   });
 }
 
+function idsIn(detail: string | undefined, key: string): number[] {
+  return (detail ?? "").replace(`${key}=`, "").split(",").map(Number);
+}
+
+const ruleErrors: Record<string, (error: pg.DatabaseError) => ApiError> = {
+  task_assignee_has_required_skills: skillMismatch,
+  task_done_requires_subtasks_done: (error) => {
+    const subtaskIds = idsIn(error.detail, "subtask_ids");
+    return new ApiError(422, "SUBTASKS_NOT_DONE", `Every subtask must be Done first. Not Done: ${subtaskIds.join(", ")}`, {
+      subtaskIds,
+    });
+  },
+  subtask_reopen_requires_parent_not_done: (error) => {
+    const [parentId] = idsIn(error.detail, "parent_id");
+    return new ApiError(422, "PARENT_TASK_DONE", `The parent task ${parentId} is Done. Reopen it first.`, { parentId });
+  },
+};
+
 function bodyParserType(error: unknown): string | undefined {
   if (typeof error === "object" && error !== null && "type" in error && typeof error.type === "string") {
     return error.type;
@@ -53,8 +73,9 @@ function toApiError(error: unknown): ApiError {
   if (error instanceof URIError) {
     return new ApiError(400, "VALIDATION_ERROR", "The URL path is not valid percent-encoding");
   }
-  if (error instanceof pg.DatabaseError && error.code === "23514" && error.constraint === "task_assignee_has_required_skills") {
-    return skillMismatch(error);
+  if (error instanceof pg.DatabaseError && error.code === "23514") {
+    const fromRule = ruleErrors[error.constraint ?? ""];
+    if (fromRule) return fromRule(error);
   }
   const fromBodyParser = bodyParserErrors[bodyParserType(error) ?? ""];
   if (fromBodyParser) return fromBodyParser();

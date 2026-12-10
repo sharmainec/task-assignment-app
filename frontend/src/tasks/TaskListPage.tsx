@@ -5,6 +5,7 @@ import { useDevelopers, useTasks } from "../api/queries";
 import type { Task } from "../api/types";
 import { EmptyState, ErrorState, LoadingState } from "../ui/PageState";
 import { TaskRow } from "./TaskRow";
+import { inTreeOrder } from "./taskTree";
 import styles from "./TaskListPage.module.css";
 
 export function TaskListPage() {
@@ -74,8 +75,8 @@ function TaskTable({ tasks }: { tasks: Task[] }) {
             </tr>
           </thead>
           <tbody>
-            {tasks.map((task) => (
-              <TaskRow key={task.id} task={task} developers={developers.data} />
+            {inTreeOrder(tasks).map(({ task, depth, parent }) => (
+              <TaskRow key={task.id} task={task} depth={depth} parent={parent} developers={developers.data} />
             ))}
           </tbody>
         </table>

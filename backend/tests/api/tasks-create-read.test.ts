@@ -66,8 +66,10 @@ describe("POST /api/tasks", () => {
       status: "To-do",
       skills: [skill("Backend"), skill("Frontend")],
       assignee: null,
+      parentId: null,
       createdAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/),
       updatedAt: task.createdAt,
+      subtasks: [],
     });
     const { rows } = await pool.query("SELECT title, status, assignee_id FROM tasks WHERE id = $1", [task.id]);
     expect(rows).toEqual([{ title: "As a logged-in user, I want to update my profile", status: "To-do", assignee_id: null }]);
@@ -220,10 +222,10 @@ describe("GET /api/tasks", () => {
     const response = await request(app).get("/api/tasks");
 
     expect(response.status).toBe(200);
-    expect(response.body).toEqual([
-      homepage.body,
-      { ...audit.body, assignee: { id: ids["Bob"], name: "Bob" } },
-    ]);
+    const { subtasks: homepageSubtasks, ...homepageTask } = homepage.body;
+    const { subtasks: auditSubtasks, ...auditTask } = audit.body;
+    expect([homepageSubtasks, auditSubtasks]).toEqual([[], []]);
+    expect(response.body).toEqual([homepageTask, { ...auditTask, assignee: { id: ids["Bob"], name: "Bob" } }]);
   });
 
   it("returns an empty list when there are no tasks", async () => {

@@ -499,6 +499,7 @@ describe("indexes serve the intended lookups", () => {
     ["skills a task requires", "SELECT skill_id FROM task_skills WHERE task_id = 1", "task_skills_pkey"],
     ["tasks that require a skill", "SELECT task_id FROM task_skills WHERE skill_id = 1", "idx_task_skills_skill_id"],
     ["tasks assigned to a developer", "SELECT id FROM tasks WHERE assignee_id = 1", "idx_tasks_assignee_id"],
+    ["subtasks of a task", "SELECT id FROM tasks WHERE parent_id = 1", "idx_tasks_parent_id"],
     ["a skill by name", "SELECT id FROM skills WHERE name = 'Frontend'", "skills_name_key"],
     ["a developer by name", "SELECT id FROM developers WHERE name = 'Alice'", "developers_name_key"],
   ])("can look up %s with an index", async (_label, query, index) => {
@@ -526,6 +527,15 @@ describe("behaviour the schema leaves to the application by design", () => {
     const task = await insertTask("Time travel");
     await db.query("UPDATE tasks SET updated_at = created_at - interval '1 day' WHERE id = $1", [task]);
     expect(await count("SELECT count(*) FROM tasks WHERE id = $1 AND updated_at < created_at", [task])).toBe(1);
+  });
+
+  it("requires explicitly inserted ids to number a parent before its subtasks", async () => {
+    await db.query("INSERT INTO tasks (id, title) VALUES (100, 'Parent')");
+    await db.query("INSERT INTO tasks (id, title, parent_id) VALUES (101, 'Subtask', 100)");
+    await expectRejected("INSERT INTO tasks (id, title, parent_id) VALUES (99, 'Earlier subtask', 100)", [], {
+      code: "23514",
+      constraint: "tasks_parent_precedes_child",
+    });
   });
 
   it("lets an explicitly inserted id collide with the next generated id", async () => {
