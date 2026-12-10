@@ -1,7 +1,7 @@
 {
   "name": "task-assignment-backend",
   "version": "1.0.0",
-  "description": "Task assignment API and PostgreSQL database for the HTX take-home",
+  "description": "Task assignment API: Express and PostgreSQL, with skill-based assignment rules and LLM skill identification",
   "scripts": {
     "test": "vitest run",
     "migrate": "tsx --env-file-if-exists=.env src/db/migrateCli.ts",

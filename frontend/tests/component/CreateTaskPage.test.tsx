@@ -146,6 +146,68 @@ describe("create task page", () => {
     expect(recorded.posts).toHaveLength(1);
   });
 
+  it("locks the form while a save runs, so nothing typed or chosen then is lost", async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const recorded = serve(async (body) => {
+      await gate;
+      return created(body);
+    });
+    const { user, title, save } = await openForm();
+
+    await user.type(title, "Build the homepage");
+    await user.click(save);
+    await waitFor(() => expect(recorded.posts).toHaveLength(1));
+
+    expect(title).toBeDisabled();
+    expect(screen.getByRole("checkbox", { name: "Frontend" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Add Subtask/ })).toBeDisabled();
+    await user.type(title, " later");
+    expect(title).toHaveValue("Build the homepage");
+
+    const cancel = screen.getByRole("link", { name: "Cancel" });
+    expect(cancel).toHaveAttribute("aria-disabled", "true");
+    await user.click(cancel);
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Create Task(s)");
+
+    release();
+    await screen.findByRole("heading", { level: 1, name: "Tasks" });
+    expect(recorded.posts).toEqual([{ title: "Build the homepage", skillIds: [], subtasks: [] }]);
+  });
+
+  it("unlocks the form when a save fails", async () => {
+    serve(() => HttpResponse.json({ error: { code: "INTERNAL_ERROR", message: "Something broke" } }, { status: 500 }));
+    const { user, title, save } = await openForm();
+
+    await user.type(title, "Build the homepage");
+    await user.click(save);
+
+    expect(await screen.findByText("Something broke")).toBeVisible();
+    expect(title).toBeEnabled();
+    expect(screen.getByRole("link", { name: "Cancel" })).toHaveAttribute("aria-disabled", "false");
+  });
+
+  it.each([
+    ["a null issue", [null], "Request is not valid"],
+    ["an issue without a message", [{ path: "title" }], "Request is not valid"],
+    ["an issue whose message is not text", [{ path: "title", message: 5 }], "Request is not valid"],
+    ["an issue without a path", [{ message: "Too long" }], "Too long"],
+  ])("shows a message at the top of the form for %s", async (_name, issues, expected) => {
+    serve(() =>
+      HttpResponse.json({ error: { code: "VALIDATION_ERROR", message: "Request is not valid", details: { issues } } }, { status: 400 }),
+    );
+    const { user, title, save } = await openForm();
+
+    await user.type(title, "Looks fine");
+    await user.click(save);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(expected);
+    expect(title).not.toHaveAttribute("aria-invalid", "true");
+    expect(title).toHaveValue("Looks fine");
+  });
+
   it.each([
     ["VALIDATION_ERROR", 400, { issues: "not a list" }],
     ["UNKNOWN_SKILL", 422, { skillIds: "not a list" }],

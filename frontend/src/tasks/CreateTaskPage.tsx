@@ -28,6 +28,12 @@ type FocusTarget = { selector: string } | undefined;
 
 const UNKNOWN_SKILL_MESSAGE = "Some of the chosen skills no longer exist. The list is updated, so choose again.";
 
+type Issue = { path?: unknown; message: string };
+
+function isIssue(value: unknown): value is Issue {
+  return typeof value === "object" && value !== null && "message" in value && typeof value.message === "string";
+}
+
 function problemFrom(error: Error, draft: TaskDraft): Problem {
   if (!(error instanceof ApiError)) return { fields: {}, form: "Something went wrong. Try again." };
   if (error.code === "UNKNOWN_SKILL") {
@@ -41,11 +47,11 @@ function problemFrom(error: Error, draft: TaskDraft): Problem {
   }
   if (error.code === "VALIDATION_ERROR") {
     const details = error.details as { issues?: unknown } | undefined;
-    const issues = Array.isArray(details?.issues) ? (details.issues as { path: string; message: string }[]) : [];
+    const issues: unknown[] = Array.isArray(details?.issues) ? details.issues : [];
     const fields: TreeErrors = {};
     const other: string[] = [];
-    for (const issue of issues) {
-      const { key, field } = locateIssue(draft, String(issue.path));
+    for (const issue of issues.filter(isIssue)) {
+      const { key, field } = locateIssue(draft, typeof issue.path === "string" ? issue.path : "");
       if (field) fields[key] = { [field]: issue.message, ...fields[key] };
       else other.push(issue.message);
     }
@@ -164,9 +170,17 @@ export function CreateTaskPage() {
           onEdit={edit}
           onAdd={add}
           onRemove={remove}
+          locked={saving}
         />
         <div className={styles.actions}>
-          <Link to="/" className={styles.secondaryButton}>
+          <Link
+            to="/"
+            className={styles.secondaryButton}
+            aria-disabled={saving}
+            onClick={(event) => {
+              if (saving) event.preventDefault();
+            }}
+          >
             Cancel
           </Link>
           <button type="submit" className={styles.primaryButton} aria-disabled={saving}>

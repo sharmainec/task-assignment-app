@@ -15,6 +15,7 @@ type Props = {
   onEdit: (key: number, next: TaskDraft, field: DraftField) => void;
   onAdd: (parentKey: number) => void;
   onRemove: (key: number) => void;
+  locked?: boolean;
 };
 
 export function TaskDraftEditor(props: Props) {
@@ -24,7 +25,11 @@ export function TaskDraftEditor(props: Props) {
   const canRemove = depth > 0;
 
   return (
-    <fieldset className={depth === 0 ? styles.draft : `${styles.draft} ${styles.subtaskDraft}`} data-draft-key={draft.key}>
+    <fieldset
+      className={depth === 0 ? styles.draft : `${styles.draft} ${styles.subtaskDraft}`}
+      data-draft-key={draft.key}
+      disabled={depth === 0 ? props.locked : undefined}
+    >
       <legend className={styles.draftName}>{name}</legend>
       <TaskFields
         value={draft}
