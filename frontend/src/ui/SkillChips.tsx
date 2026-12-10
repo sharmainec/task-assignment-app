@@ -5,7 +5,7 @@ type Props = { skills: Skill[]; identified?: boolean };
 
 export function SkillChips({ skills, identified = false }: Props) {
   return (
-    <>
+    <div>
       {skills.length === 0 ? (
         <span className={styles.none}>No skills</span>
       ) : (
@@ -18,6 +18,6 @@ export function SkillChips({ skills, identified = false }: Props) {
         </ul>
       )}
       {identified && <span className={styles.source}>Identified automatically</span>}
-    </>
+    </div>
   );
 }
