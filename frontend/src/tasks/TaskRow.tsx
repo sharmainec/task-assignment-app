@@ -6,7 +6,18 @@ import { SkillChips } from "../ui/SkillChips";
 import { assigneeOptions } from "./eligibility";
 import styles from "./TaskListPage.module.css";
 
-type Props = { task: Task; depth: number; parent: Task | undefined; developers: Developer[] | undefined };
+type Props = {
+  task: Task;
+  depth: number;
+  parent: Task | undefined;
+  developers: Developer[] | undefined;
+  onReport: (change: string | undefined) => void;
+};
+
+function describeSaved(change: TaskChange, saved: Task): string {
+  if ("status" in change) return `${saved.title} is now ${saved.status}`;
+  return saved.assignee ? `${saved.assignee.name} is now assigned to ${saved.title}` : `${saved.title} is now unassigned`;
+}
 
 function refusalMessage(error: Error, change: TaskChange, developers: Developer[] | undefined): string {
   if (!(error instanceof ApiError)) return "Something went wrong. Try again.";
@@ -28,7 +39,7 @@ function refusalMessage(error: Error, change: TaskChange, developers: Developer[
   return error.message;
 }
 
-export function TaskRow({ task, depth, parent, developers }: Props) {
+export function TaskRow({ task, depth, parent, developers, onReport }: Props) {
   const update = useUpdateTask();
   const errorId = useId();
   const [pending, setPending] = useState<TaskChange>();
@@ -42,7 +53,14 @@ export function TaskRow({ task, depth, parent, developers }: Props) {
   function save(change: TaskChange) {
     if (saving) return;
     setPending(change);
-    update.mutate({ id: task.id, change }, { onSettled: () => setPending(undefined) });
+    update.mutate(
+      { id: task.id, change },
+      {
+        onSuccess: (saved) => onReport(describeSaved(change, saved)),
+        onError: () => onReport(undefined),
+        onSettled: () => setPending(undefined),
+      },
+    );
   }
 
   function onStatusChange(event: ChangeEvent<HTMLSelectElement>) {

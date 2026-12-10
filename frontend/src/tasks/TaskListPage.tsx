@@ -3,16 +3,28 @@ import { Link, useLocation, useNavigate } from "react-router";
 import { ApiError } from "../api/client";
 import { useDevelopers, useTasks } from "../api/queries";
 import type { Task } from "../api/types";
+import { useAnnounce } from "../ui/announce";
 import { EmptyState, ErrorState, LoadingState } from "../ui/PageState";
 import { TaskRow } from "./TaskRow";
 import { inTreeOrder } from "./taskTree";
 import styles from "./TaskListPage.module.css";
 
+type Notice = { kind: "created" | "change"; text: string };
+
 export function TaskListPage() {
   const tasks = useTasks();
   const location = useLocation();
   const navigate = useNavigate();
+  const announce = useAnnounce();
   const [created] = useState(() => (location.state as { created?: string } | null)?.created);
+  const [notice, setNotice] = useState<Notice | undefined>(() =>
+    created === undefined ? undefined : { kind: "created", text: `Task created: ${created}` },
+  );
+
+  function report(change: string | undefined) {
+    setNotice(change === undefined ? undefined : { kind: "change", text: change });
+    if (change !== undefined) announce(change);
+  }
 
   useEffect(() => {
     if (created !== undefined) void navigate(location.pathname, { replace: true, state: null });
@@ -28,9 +40,9 @@ export function TaskListPage() {
           </p>
         )}
       </div>
-      {created !== undefined && (
-        <p className={styles.success}>
-          Task created: {created}
+      {notice && (
+        <p className={notice.kind === "created" ? styles.success : styles.change} data-kind={notice.kind}>
+          {notice.text}
         </p>
       )}
       {tasks.isPending ? (
@@ -46,13 +58,13 @@ export function TaskListPage() {
           <Link to="/tasks/new">Create the first task</Link>
         </EmptyState>
       ) : (
-        <TaskTable tasks={tasks.data} />
+        <TaskTable tasks={tasks.data} onReport={report} />
       )}
     </section>
   );
 }
 
-function TaskTable({ tasks }: { tasks: Task[] }) {
+function TaskTable({ tasks, onReport }: { tasks: Task[]; onReport: (change: string | undefined) => void }) {
   const developers = useDevelopers();
   return (
     <>
@@ -76,7 +88,7 @@ function TaskTable({ tasks }: { tasks: Task[] }) {
           </thead>
           <tbody>
             {inTreeOrder(tasks).map(({ task, depth, parent }) => (
-              <TaskRow key={task.id} task={task} depth={depth} parent={parent} developers={developers.data} />
+              <TaskRow key={task.id} task={task} depth={depth} parent={parent} developers={developers.data} onReport={onReport} />
             ))}
           </tbody>
         </table>
