@@ -329,3 +329,69 @@ describe("updating a task from the list", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });
+
+describe("the message above the task list", () => {
+  function banner() {
+    return screen.queryByText(/is now|Task created/, { ignore: '[role="status"]' });
+  }
+
+  it("after a status change, says which task changed and to what, in the change colour", async () => {
+    serve([homepage], apply);
+    const user = userEvent.setup();
+    renderApp("/");
+    const { status } = await selects("Build the homepage");
+
+    await user.selectOptions(status, "Done");
+
+    await waitFor(() => expect(banner()).toHaveTextContent("Build the homepage is now Done"));
+    expect(banner()).toHaveAttribute("data-kind", "change");
+    expect(screen.getByText("Build the homepage is now Done", { selector: '[role="status"]' })).toBeInTheDocument();
+  });
+
+  it("names the developer when someone is assigned, and says when the task is unassigned", async () => {
+    serve([homepage], apply);
+    const user = userEvent.setup();
+    renderApp("/");
+    const { assignee } = await selects("Build the homepage");
+    await waitFor(() => expect(optionNames(assignee)).toContain("Carol"));
+
+    await user.selectOptions(assignee, "Carol");
+    await waitFor(() => expect(banner()).toHaveTextContent("Carol is now assigned to Build the homepage"));
+    await waitFor(() => expect(assignee).toHaveAttribute("aria-disabled", "false"));
+    await user.selectOptions(assignee, "Unassigned");
+
+    await waitFor(() => expect(banner()).toHaveTextContent("Build the homepage is now unassigned"));
+  });
+
+  it("replaces the created message with the latest change", async () => {
+    serve([homepage], apply);
+    const user = userEvent.setup();
+    renderApp({ pathname: "/", state: { created: "Build the homepage" } });
+    expect(await screen.findByText("Task created: Build the homepage", { ignore: '[role="status"]' })).toHaveAttribute("data-kind", "created");
+    const { status } = await selects("Build the homepage");
+
+    await user.selectOptions(status, "In Progress");
+
+    await waitFor(() => expect(banner()).toHaveTextContent("Build the homepage is now In Progress"));
+    expect(screen.queryByText(/Task created/, { ignore: '[role="status"]' })).not.toBeInTheDocument();
+  });
+
+  it("clears the message when a change is refused, so it never sits beside the error", async () => {
+    serve([homepage], (body, current) =>
+      body.status === "Done"
+        ? HttpResponse.json({ error: { code: "SUBTASKS_NOT_DONE", message: "Subtasks are not done", details: { subtaskIds: [5] } } }, { status: 422 })
+        : apply(body, current),
+    );
+    const user = userEvent.setup();
+    renderApp("/");
+    const { status } = await selects("Build the homepage");
+    await user.selectOptions(status, "In Progress");
+    await waitFor(() => expect(banner()).toHaveTextContent("Build the homepage is now In Progress"));
+    await waitFor(() => expect(status).toHaveAttribute("aria-disabled", "false"));
+
+    await user.selectOptions(status, "Done");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Finish its unfinished subtask first.");
+    expect(banner()).not.toBeInTheDocument();
+  });
+});
