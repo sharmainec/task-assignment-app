@@ -79,7 +79,7 @@ On Gemini's free tier, Google may use the text sent to improve its products, and
 ### Containers
 
 ```mermaid
-flowchart LR
+flowchart TB
     browser["Browser"] -->|"http://localhost:8080"| web
     subgraph compose ["Docker Compose"]
         web["web<br/>nginx 1.29<br/>serves the React app<br/>forwards /api/"] -->|"http://api:3000"| api["api<br/>Node.js 22, Express 5<br/>runs migrations, then listens"]
