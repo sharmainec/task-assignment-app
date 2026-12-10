@@ -76,7 +76,8 @@ afterAll(async () => {
 describe("PATCH /api/tasks/:id assigning", () => {
   it("assigns a developer who has every required skill and moves updatedAt forward", async () => {
     const task = await createTask("Profile page", ["Frontend", "Backend"]);
-    const before = (await request(app).get(`/api/tasks/${task}`)).body;
+    const { subtasks, ...before } = (await request(app).get(`/api/tasks/${task}`)).body;
+    expect(subtasks).toEqual([]);
 
     const response = await patch(task, { assigneeId: ids["Carol"] });
 

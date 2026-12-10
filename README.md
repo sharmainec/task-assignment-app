@@ -393,12 +393,13 @@ A task has this shape:
   "status": "To-do",
   "skills": [{ "id": 2, "name": "Backend" }, { "id": 1, "name": "Frontend" }],
   "assignee": null,
+  "parentId": null,
   "createdAt": "2026-12-10T02:00:00.000Z",
   "updatedAt": "2026-12-10T02:00:00.000Z"
 }
 ```
 
-`status` is `To-do`, `In Progress` or `Done`. `assignee` is `null` or `{ "id", "name" }`. `skills` is sorted by name. Times are UTC in ISO 8601.
+`status` is `To-do`, `In Progress` or `Done`. `assignee` is `null` or `{ "id", "name" }`. `parentId` is the parent task's id for a subtask, and `null` for a root task. `skills` is sorted by name. Times are UTC in ISO 8601.
 
 ```http
 POST /api/tasks
@@ -408,21 +409,71 @@ Content-Type: application/json
 
 201 Created
 Location: /api/tasks/7
-(the task, as above)
+(the task, as above, with "subtasks": [])
 ```
 
-The body accepts two fields:
+The body accepts three fields:
 
 - `title` (required): whitespace at either end is removed. The rest must be 1 to 500 characters, must contain something other than whitespace, and must not contain a NUL character.
 - `skillIds` (optional): the ids of the skills the task requires. Leaving it out is the same as `[]`. A repeated id is stored once.
+- `subtasks` (optional): a list of subtasks, each with the same three fields. Leaving it out is the same as `[]`.
 
-Any other field, including `assigneeId` and `status`, is rejected: a new task always starts as an unassigned To-do task. If a skill id does not exist, nothing is created and the response is:
+Any other field, including `assigneeId` and `status`, is rejected: every new task and subtask starts as an unassigned To-do task. A request saves the whole tree in one transaction. If any part is invalid, nothing is created.
+
+A request creates at most 100 tasks, counting subtasks, and nests subtasks at most 10 levels deep, counting the root task as level 1. A request past either limit returns `VALIDATION_ERROR`. These limits are assumptions, because the brief sets none. They keep one request small and quick to save.
+
+```http
+POST /api/tasks
+Content-Type: application/json
+
+{
+  "title": "Launch the profile page",
+  "skillIds": [1],
+  "subtasks": [
+    { "title": "Design the form" },
+    { "title": "Build the API", "skillIds": [2], "subtasks": [{ "title": "Write the query", "skillIds": [2] }] }
+  ]
+}
+
+201 Created
+Location: /api/tasks/7
+```
+
+```json
+{
+  "id": 7,
+  "title": "Launch the profile page",
+  "status": "To-do",
+  "skills": [{ "id": 1, "name": "Frontend" }],
+  "assignee": null,
+  "parentId": null,
+  "createdAt": "2026-12-10T02:00:00.000Z",
+  "updatedAt": "2026-12-10T02:00:00.000Z",
+  "subtasks": [
+    { "id": 8, "title": "Design the form", "parentId": 7, "skills": [], "subtasks": [], "...": "the other task fields" },
+    {
+      "id": 9,
+      "title": "Build the API",
+      "parentId": 7,
+      "skills": [{ "id": 2, "name": "Backend" }],
+      "subtasks": [{ "id": 10, "title": "Write the query", "parentId": 9, "subtasks": [], "...": "the other task fields" }],
+      "...": "the other task fields"
+    }
+  ]
+}
+```
+
+An invalid field in a subtask is reported with its path, for example `subtasks.1.subtasks.0.title`. If a skill id does not exist anywhere in the tree, nothing is created and the response lists every missing id once:
 
 ```json
 { "error": { "code": "UNKNOWN_SKILL", "message": "Skill 99 does not exist", "details": { "skillIds": [99] } } }
 ```
 
-`GET /api/tasks/:id` returns one task in the same shape, and `GET /api/tasks` returns a list of them.
+`GET /api/tasks/:id` returns one task with its subtasks, at every depth, in the same shape as the `POST` response. For a subtask, it returns that subtask and the subtasks below it. Subtasks are listed in the order they were created.
+
+`GET /api/tasks` returns every task, root tasks and subtasks alike, as one flat list in creation order, without `subtasks`. A client builds the hierarchy from `parentId`.
+
+Subtasks can only be added when their tree is created. No endpoint adds a subtask to an existing task, moves a subtask, or deletes a task, because the brief does not ask for them.
 
 #### Assigning a task and changing its status
 
@@ -453,7 +504,21 @@ Both changes are saved together or not at all. The developer must have every ski
 }
 ```
 
-A developer id that does not exist returns `UNKNOWN_DEVELOPER`.
+A developer id that does not exist returns `UNKNOWN_DEVELOPER`. A subtask is assigned by its own required skills, not its parent's.
+
+`PATCH` returns the task without `subtasks`. The [subtask rule](#the-subtask-rule) adds two refusals. Changing a task to Done while a subtask is not Done returns:
+
+```json
+{
+  "error": {
+    "code": "SUBTASKS_NOT_DONE",
+    "message": "Every subtask must be Done first. Not Done: 8, 10",
+    "details": { "subtaskIds": [8, 10] }
+  }
+}
+```
+
+`details.subtaskIds` lists the direct subtasks that are not Done. Changing a Done subtask of a Done task to To-do or In Progress returns `PARENT_TASK_DONE`, with the parent's id in `details.parentId`. Reopen the parent first, then the subtask. The API never completes or reopens a task that the request did not name.
 
 ### Skills
 
@@ -528,6 +593,8 @@ Clients should branch on `code`, which is stable. `message` is for people and ca
 | `UNKNOWN_SKILL` | 422 | A skill id in the body does not exist. `details.skillIds` lists the missing ids |
 | `UNKNOWN_DEVELOPER` | 422 | The `assigneeId` in the body does not exist |
 | `SKILL_MISMATCH` | 422 | The developer lacks a skill the task requires. `details.missingSkills` lists the missing skills by name |
+| `SUBTASKS_NOT_DONE` | 422 | The task cannot be Done while some of its subtasks are not Done. `details.subtaskIds` lists them |
+| `PARENT_TASK_DONE` | 422 | The subtask cannot be reopened while its parent task is Done. `details.parentId` names the parent |
 | `INTERNAL_ERROR` | 500 | Anything unexpected. The server logs the cause; the response never includes it |
 
 ### Health check
@@ -549,6 +616,7 @@ The tests use Vitest and run against a real PostgreSQL server, not a mock. Each 
 | `api/app.test.ts` | The health check, including a 503 within seconds when every connection is busy, a failed query returning `INTERNAL_ERROR` without its cause, and the error response for an unknown route, a path that is not valid percent-encoding, and each kind of unreadable request body |
 | `api/skills.test.ts` | Listing skills, one skill with its developers, a missing skill, and each kind of invalid id |
 | `api/tasks-create-read.test.ts` | Creating a task, each kind of invalid body, unknown skills, rollback, connection reuse after failures, and reading one task or all tasks |
+| `api/tasks-subtasks.test.ts` | Creating a tree three levels deep with skills on each task, the depth and size limits at and past each limit, invalid subtasks with their paths, an unknown skill deep in the tree rolling back everything, reading a tree and a subtree, the flat list with `parentId`, both new refusals, completing a tree from the bottom up, assigning a subtask by its own skills, and a subtask reopened by another connection while a request waits to complete its parent |
 | `api/tasks-update.test.ts` | Assigning, unassigning, refusing an unqualified or unknown developer, each status, both changes together, invalid bodies, a skill removed by another connection before the assignment commits, two assignments to one developer at once, and a database whose default isolation level is `REPEATABLE READ` |
 | `api/developers.test.ts` | Listing developers with their skills, one developer with their tasks, a missing developer, and an invalid id |
 
@@ -588,8 +656,13 @@ The frontend's tests live in `frontend/tests`. Unit and component tests run with
 - **Linting.** `npm run lint` runs typescript-eslint's type-aware recommended rules. The rules against using `any` values are off in `tests/` only: Supertest types `response.body` as `any`, and the test's assertions are what check it, so a cast would only pretend. In `src` they stay on, and they pass, so every request body is parsed before use. Unused parameters that start with `_` are allowed, as in `tsconfig.json`, because Express needs an error handler to declare four parameters.
 - **Each resource has a `routes.ts` and a `queries.ts`.** `routes.ts` parses the request, calls a query and sends the response. `queries.ts` holds the SQL. There is no service layer between them, because a service would only pass calls through. A task service arrives in Part 5, when creating a task first asks the LLM for its skills.
 - **Related rows come back as JSON from PostgreSQL.** Each list query nests a developer's skills, or a skill's developers, with `json_agg` in a subquery, so one request is one query, not one query per row. A developer or skill with nothing related gets `[]`.
-- **Every write runs in one transaction at `READ COMMITTED`.** `withTransaction` opens the transaction with the isolation level named explicitly, so a different default on the server cannot turn off the skill rule's checks. Creating a task inserts the task and its skills together, so a failure leaves nothing behind. The connection always goes back to the pool, and a connection whose rollback fails is closed instead of reused.
+- **Every write runs in one transaction at `READ COMMITTED`.** `withTransaction` opens the transaction with the isolation level named explicitly, so a different default on the server cannot turn off the skill rule's checks. Creating a task inserts the task, its skills and its subtasks together, so a failure leaves nothing behind. The connection always goes back to the pool, and a connection whose rollback fails is closed instead of reused.
 - **The database decides the skill rule, and the API reports its decision.** The API does not check skills before it writes. A check in TypeScript would repeat the rule, and it could not see a change another transaction makes between that check and the commit. Instead the API maps the database's refusal (SQLSTATE `23514`, constraint `task_assignee_has_required_skills`) to `SKILL_MISMATCH`, with the missing skills read from the error's detail. A test removes Alice's skill from another connection while her assignment waits to commit, and the API still answers `SKILL_MISMATCH`.
+- **A subtask is a row in `tasks`, not a separate table.** A subtask has every property a task has, so a separate table would repeat every column, and the skill rule, the status dropdown and the assignee dropdown would need a second version. One table with `parent_id` keeps one rule and one code path.
+- **A Done task's subtasks cannot be reopened.** The brief says a task can be Done only when all its subtasks are Done, and it does not say what happens when a subtask is reopened later. There were three choices: refuse, reopen the parent and every Done task above it, or allow it and break the rule. Refusing keeps the rule true at all times and never changes a task the user did not touch. The cost is one extra step: to reopen a subtask, the user reopens its parent first, and the error says so.
+- **Creating a tree checks every subtask before it answers.** The API inserts every task and links every skill, collecting unknown skill ids as it goes, then answers `UNKNOWN_SKILL` with all of them and rolls back. A user who mistyped two ids hears about both in one reply.
+- **The task list is flat, and one task comes back as a tree.** `GET /api/tasks` keeps its Part 3 shape, plus `parentId`, so the list page is still one query, and existing clients keep working. `GET /api/tasks/:id` reads the task's subtree with one recursive query and builds the tree in TypeScript.
+- **The depth limit is part of the schema.** The Zod schema for level 10 accepts only an empty `subtasks` list, so a deeper request fails with a path to the level that went too deep. A body of 100 KB could hold thousands of nested levels, and the schema stops reading at level 10 instead of walking all of them.
 - **A status change does not write the assignee column.** `PATCH` updates only the columns in the body. The skill rule's trigger fires whenever `assignee_id` is written, even with the same value, and its check locks the developer row. Leaving the column out means a status change never waits on that lock.
 - **Unknown skills are found in the same statement that links them.** The insert into `task_skills` selects only skills that exist and returns their ids, so the API can name every missing id without a separate query. The foreign key still guarantees that no link to a missing skill is stored.
 - **The API checks the title before the database does.** Zod rejects a blank or too-long title with a message about the field, and the database check stays as the final guard. PostgreSQL's `[:space:]` includes U+0085, the next-line character, and JavaScript's `\s` does not. The title rule therefore adds U+0085 to its whitespace. Every title the database would reject as blank therefore fails in Zod first.
