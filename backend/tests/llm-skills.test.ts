@@ -81,7 +81,7 @@ describe("the request sent to the LLM", () => {
     const [request] = sent;
     expect(request!.url).toBe("https://llm.example/v1/chat/completions");
     expect(request!.headers).toEqual({ "Content-Type": "application/json", Authorization: `Bearer ${KEY}` });
-    expect(request!.body).toMatchObject({ model: "test-model", temperature: 0, reasoning_effort: "minimal" });
+    expect(request!.body).toMatchObject({ model: "test-model", temperature: 0, reasoning_effort: "low" });
     const messages = request!.body.messages as { role: string; content: string }[];
     expect(messages.map((message) => message.role)).toEqual(["system", "user"]);
     expect(messages[0]!.content).toContain("- Backend: Server work.\n- Frontend: Browser work.");

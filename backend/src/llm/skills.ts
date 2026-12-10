@@ -93,7 +93,7 @@ function requestBody(model: string, titles: string[], skills: SkillOption[]) {
   return {
     model,
     temperature: 0,
-    reasoning_effort: "minimal",
+    reasoning_effort: "low",
     max_tokens: 50 + 40 * titles.length,
     messages: [
       { role: "system", content: systemPrompt(skills) },
