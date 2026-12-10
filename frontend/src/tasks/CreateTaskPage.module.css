@@ -137,7 +137,8 @@
   background: var(--color-primary-hover);
 }
 
-.primaryButton[aria-disabled="true"] {
+.primaryButton[aria-disabled="true"],
+.secondaryButton[aria-disabled="true"] {
   cursor: progress;
   opacity: 0.8;
 }

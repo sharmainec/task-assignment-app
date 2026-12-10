@@ -164,9 +164,17 @@ export function CreateTaskPage() {
           onEdit={edit}
           onAdd={add}
           onRemove={remove}
+          locked={saving}
         />
         <div className={styles.actions}>
-          <Link to="/" className={styles.secondaryButton}>
+          <Link
+            to="/"
+            className={styles.secondaryButton}
+            aria-disabled={saving}
+            onClick={(event) => {
+              if (saving) event.preventDefault();
+            }}
+          >
             Cancel
           </Link>
           <button type="submit" className={styles.primaryButton} aria-disabled={saving}>
