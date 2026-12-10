@@ -47,6 +47,26 @@ Compose builds the API and frontend images, then starts three containers in orde
 
 Open http://localhost:8080 to use the app. `curl http://localhost:3000/api/health` prints `{"status":"ok"}`. The log names port 3000, the port inside the container. On older Docker installs, `docker-compose up --build` does the same as `docker compose up --build`.
 
+### Turn on skill identification
+
+When a task or subtask is saved without skills, the API asks Google Gemini to identify them. That needs an API key. Without one, the app still starts and saves tasks whose skills you choose, but it refuses to save a task without skills and says that no key is set.
+
+1. Create a free key at https://aistudio.google.com/apikey with a Google account. No card is needed. If you were sent a key for this project, use that one.
+2. Copy the example file in the repository root.
+
+   ```bash
+   cp .env.example .env
+   ```
+
+3. Put the key after `LLM_API_KEY=` in the new `.env`.
+4. Run `docker compose up --build` again.
+
+The API log says `Skill identification uses gemini-3.5-flash-lite` when it found the key. Compose reads `.env` when it starts and passes the key to the `api` container only. The key is not in any image, and it never reaches the browser. `LLM_MODEL`, `LLM_BASE_URL` and `LLM_TIMEOUT_MS` can be set in the same file. [The settings table](#develop-and-test-without-the-api-container) describes them.
+
+On Gemini's free tier, Google may use the text sent to improve its products, and human reviewers may read it. The API sends only task titles, together with the names and descriptions of the skills. The free tier allows 15 requests a minute and 500 a day for `gemini-3.5-flash-lite`. A save makes one request for every 25 tasks without skills, plus one retry after a timeout, a server error or an answer that does not fit the expected format. A save whose tasks all have skills makes no request.
+
+### Data and ports
+
 The data lives in the `db-data` volume, so it survives `docker compose down` and a restart. `docker compose down -v` deletes it. If port 8080, 3000 or 5432 is taken, set `WEB_PORT`, `API_PORT` or `POSTGRES_PORT` in a `.env` file in the repository root.
 
 ## Develop and test without the API container
@@ -80,7 +100,7 @@ For development, run PostgreSQL in Docker and the API on your machine, so it res
 
    | Variable | Default | Meaning |
    | --- | --- | --- |
-   | `LLM_API_KEY` | not set | A Google Gemini API key. Create one for free at https://aistudio.google.com/apikey with a Google account; no card is needed. Keep it only in `.env`, which Git ignores. |
+   | `LLM_API_KEY` | not set | A Google Gemini API key. Create one for free at https://aistudio.google.com/apikey with a Google account; no card is needed. Keep it only in `.env`, which Git ignores. This is `backend/.env`; Docker Compose reads the key from the `.env` in the repository root instead, because this file's `DATABASE_URL` points at `localhost`, which a container cannot reach. |
    | `LLM_MODEL` | `gemini-3.5-flash-lite` | The model to ask |
    | `LLM_BASE_URL` | `https://generativelanguage.googleapis.com/v1beta/openai/` | Any endpoint that speaks the OpenAI `/chat/completions` format with `json_schema` output, such as Groq's `https://api.groq.com/openai/v1` |
    | `LLM_TIMEOUT_MS` | `10000` | How long one call may take, from 1000 to 60000 |
