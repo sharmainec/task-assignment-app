@@ -43,7 +43,7 @@
 .table td {
   padding: var(--space-4);
   text-align: left;
-  vertical-align: top;
+  vertical-align: middle;
 }
 
 .head th {
