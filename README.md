@@ -52,13 +52,13 @@ Open http://localhost:8080 to use the app. `curl http://localhost:3000/api/healt
 When a task or subtask is saved without skills, the API asks Google Gemini to identify them. That needs an API key. Without one, the app still starts and saves tasks whose skills you choose, but it refuses to save a task without skills and says that no key is set.
 
 1. Create a free key at https://aistudio.google.com/apikey with a Google account. No card is needed. If you were sent a key for this project, use that one.
-2. Copy the example file in the repository root.
+2. If the repository root has no `.env` file yet, copy the example file. If it has one, for example with port settings, skip this step and add the key to it.
 
    ```bash
    cp .env.example .env
    ```
 
-3. Put the key after `LLM_API_KEY=` in the new `.env`.
+3. Put the key after `LLM_API_KEY=` in `.env`.
 4. Run `docker compose up --build` again.
 
 The API log says `Skill identification uses gemini-3.5-flash-lite` when it found the key. Compose reads `.env` when it starts and passes the key to the `api` container only. The key is not in any image, and it never reaches the browser. `LLM_MODEL`, `LLM_BASE_URL` and `LLM_TIMEOUT_MS` can be set in the same file. [The settings table](#develop-and-test-without-the-api-container) describes them.
@@ -821,6 +821,7 @@ The brief leaves these points open. Each one is a choice this app makes, and the
 - **A subtask of a Done task cannot be reopened.** The brief does not say what happens when a subtask is reopened after its parent is Done. The app refuses with `PARENT_TASK_DONE`, so Done keeps its meaning, and the user reopens the parent first. See [Design decisions](#design-decisions).
 - **Nothing changes a task the user did not change.** Completing the last subtask does not complete its parent, and nothing reopens a parent automatically.
 - **A new subtask starts as an unassigned To-do task, like any new task.** It is assigned and its status is changed from the task list, by its own required skills.
+- **A save is not protected against being sent twice.** If the connection drops after the API has saved a tree but before the browser receives the answer, the page shows an error, and saving again creates a second copy. Preventing that needs an idempotency key: the browser sends a unique id with each save, and the API saves each id once. The brief does not ask for it, so the app does not have one. The other way this could happen, a slow LLM keeping the API busy after nginx gave up, cannot happen: one save waits at most `LLM_TIMEOUT_MS` for skill identification, well under nginx's 60 seconds. See [Design decisions](#design-decisions).
 - **Subtasks are added only when their tree is created.** The brief asks for subtasks on the creation page only, so no endpoint adds a subtask to an existing task, moves a subtask to another parent, or deletes a task. Deleting a task in the database deletes its subtasks.
 
 ## Dependencies
