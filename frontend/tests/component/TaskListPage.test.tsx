@@ -63,6 +63,39 @@ describe("task list page", () => {
     expect(screen.getByText("4 tasks")).toBeInTheDocument();
   });
 
+  it("shows each subtask under its parent, indented, and tells screen readers whose subtask it is", async () => {
+    server.use(
+      http.get("/api/tasks", () =>
+        HttpResponse.json([
+          task({ id: 1, title: "Launch the profile page" }),
+          task({ id: 2, title: "Write the release notes" }),
+          task({ id: 3, title: "Build the API", parentId: 1, skills: [backend], status: "In Progress" }),
+          task({ id: 4, title: "Write the query", parentId: 3, assignee: { id: 2, name: "Bob" } }),
+        ]),
+      ),
+    );
+    renderApp("/");
+
+    const table = await screen.findByRole("table", { name: "Tasks" });
+    const titleCells = within(table)
+      .getAllByRole("row")
+      .slice(1)
+      .map((row) => within(row).getAllByRole("cell")[0]!);
+    expect(titleCells.map((cell) => cell.textContent)).toEqual([
+      "Launch the profile page",
+      "Build the API, subtask of Launch the profile page",
+      "Write the query, subtask of Build the API",
+      "Write the release notes",
+    ]);
+    expect(within(titleCells[1]!).getByText(", subtask of Launch the profile page")).toHaveClass("visually-hidden");
+    expect(titleCells.map((cell) => cell.closest("tr")!.style.getPropertyValue("--depth"))).toEqual(["0", "1", "2", "0"]);
+
+    const query = within(titleCells[2]!.closest("tr")!);
+    expect(query.getByRole("combobox", { name: "Status" })).toHaveDisplayValue("To-do");
+    expect(query.getByRole("combobox", { name: "Assignee" })).toHaveDisplayValue("Bob");
+    expect(screen.getByText("4 tasks")).toBeInTheDocument();
+  });
+
   it("says 1 task, not 1 tasks", async () => {
     server.use(http.get("/api/tasks", () => HttpResponse.json([task({ id: 1, title: "Only one" })])));
     renderApp("/");
