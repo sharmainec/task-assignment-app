@@ -28,7 +28,7 @@ export class ApiError extends Error {
 
 const bodyParserErrors: Record<string, () => ApiError> = {
   "entity.parse.failed": () => new ApiError(400, "VALIDATION_ERROR", "Request body is not valid JSON"),
-  "entity.too.large": () => new ApiError(413, "PAYLOAD_TOO_LARGE", "The request is larger than 512 KB, more than the largest task tree allowed"),
+  "entity.too.large": () => new ApiError(413, "PAYLOAD_TOO_LARGE", "The request is larger than 512 KB"),
   "charset.unsupported": () => new ApiError(415, "UNSUPPORTED_MEDIA_TYPE", "Request body must be UTF-8 JSON"),
   "encoding.unsupported": () => new ApiError(415, "UNSUPPORTED_MEDIA_TYPE", "Request body encoding is not supported"),
 };

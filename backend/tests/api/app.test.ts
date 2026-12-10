@@ -99,7 +99,7 @@ describe("error responses", () => {
     expect(response.status).toBe(413);
     expect(response.body.error).toEqual({
       code: "PAYLOAD_TOO_LARGE",
-      message: "The request is larger than 512 KB, more than the largest task tree allowed",
+      message: "The request is larger than 512 KB",
     });
   });
 
