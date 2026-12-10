@@ -265,14 +265,48 @@ describe("provider failures", () => {
     expect(sent).toHaveLength(2);
   });
 
-  it("gives up on an attempt after the timeout, retries once, then reports timeout", async () => {
-    const { classify, sent } = setup(["hang", "hang"]);
+  it("gives up when the deadline passes, without a retry", async () => {
+    const { classify, sent } = setup(["hang"]);
 
     const error = await failure(classify(["Build the login form"], skills));
 
     expect(error.reason).toBe("timeout");
-    expect(error.message).toBe("The LLM did not answer within 50 ms");
+    expect(error.message).toBe("Skill identification took longer than 50 ms");
+    expect(sent).toHaveLength(1);
+  });
+
+  it("counts a retry against the same deadline", async () => {
+    const { classify, sent } = setup([new Response("", { status: 503 }), "hang"]);
+
+    expect((await failure(classify(["Build the login form"], skills))).reason).toBe("timeout");
     expect(sent).toHaveLength(2);
+  });
+
+  it("shares one deadline across chunks, so a later chunk gets only the time left", async () => {
+    const titles = Array.from({ length: MAX_TITLES_PER_CALL + 1 }, (_, index) => `Task ${index}`);
+    const slowFirstChunk = new Promise<Response>((resolve) =>
+      setTimeout(() => resolve(answer(...titles.slice(0, MAX_TITLES_PER_CALL).map(() => ["Backend"]))), 40),
+    );
+    const { fetch, sent } = fakeFetch(["hang"]);
+    let calls = 0;
+    const classify = createClassifier(settings, {
+      fetch: ((input: URL, init?: RequestInit) => (++calls === 1 ? slowFirstChunk : fetch(input, init))) as typeof globalThis.fetch,
+      log: () => undefined,
+      retryDelayMs: 0,
+    });
+    const started = performance.now();
+
+    expect((await failure(classify(titles, skills))).reason).toBe("timeout");
+    expect(performance.now() - started).toBeLessThan(90);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("does not retry when the deadline passes during the wait before a retry", async () => {
+    const { fetch, sent } = fakeFetch([new Response("", { status: 503 })]);
+    const classify = createClassifier({ ...settings, timeoutMs: 20 }, { fetch, log: () => undefined, retryDelayMs: 40 });
+
+    expect((await failure(classify(["Build the login form"], skills))).reason).toBe("unavailable");
+    expect(sent).toHaveLength(1);
   });
 
   it("stops at the first failed chunk and does not send the rest", async () => {

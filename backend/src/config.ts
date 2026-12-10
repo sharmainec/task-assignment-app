@@ -17,7 +17,7 @@ const Environment = z.object({
       .default(DEFAULT_LLM_BASE_URL)
       .transform((url) => (url.endsWith("/") ? url : `${url}/`)),
   ),
-  LLM_TIMEOUT_MS: z.preprocess(blankAsUnset, z.coerce.number().int().min(1000).max(60000).default(10000)),
+  LLM_TIMEOUT_MS: z.preprocess(blankAsUnset, z.coerce.number().int().min(1000).max(30000).default(20000)),
 });
 
 export type Config = z.infer<typeof Environment>;

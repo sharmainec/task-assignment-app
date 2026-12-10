@@ -63,7 +63,7 @@ When a task or subtask is saved without skills, the API asks Google Gemini to id
 
 The API log says `Skill identification uses gemini-3.5-flash-lite` when it found the key. Compose reads `.env` when it starts and passes the key to the `api` container only. The key is not in any image, and it never reaches the browser. `LLM_MODEL`, `LLM_BASE_URL` and `LLM_TIMEOUT_MS` can be set in the same file. [The settings table](#develop-and-test-without-the-api-container) describes them.
 
-On Gemini's free tier, Google may use the text sent to improve its products, and human reviewers may read it. The API sends only task titles, together with the names and descriptions of the skills. The free tier allows 15 requests a minute and 500 a day for `gemini-3.5-flash-lite`. A save makes one request for every 25 tasks without skills, plus one retry after a timeout, a server error or an answer that does not fit the expected format. A save whose tasks all have skills makes no request.
+On Gemini's free tier, Google may use the text sent to improve its products, and human reviewers may read it. The API sends only task titles, together with the names and descriptions of the skills. The free tier allows 15 requests a minute and 500 a day for `gemini-3.5-flash-lite`. A save makes one request for every 25 tasks without skills, plus one retry after a server error or an answer that does not fit the expected format. A save whose tasks all have skills makes no request.
 
 ### Data and ports
 
@@ -103,7 +103,7 @@ For development, run PostgreSQL in Docker and the API on your machine, so it res
    | `LLM_API_KEY` | not set | A Google Gemini API key. Create one for free at https://aistudio.google.com/apikey with a Google account; no card is needed. Keep it only in `.env`, which Git ignores. This is `backend/.env`; Docker Compose reads the key from the `.env` in the repository root instead, because this file's `DATABASE_URL` points at `localhost`, which a container cannot reach. |
    | `LLM_MODEL` | `gemini-3.5-flash-lite` | The model to ask |
    | `LLM_BASE_URL` | `https://generativelanguage.googleapis.com/v1beta/openai/` | Any endpoint that speaks the OpenAI `/chat/completions` format with `json_schema` output, such as Groq's `https://api.groq.com/openai/v1` |
-   | `LLM_TIMEOUT_MS` | `10000` | How long one call may take, from 1000 to 60000 |
+   | `LLM_TIMEOUT_MS` | `20000` | The longest one save waits for skill identification, retries and every call included, from 1000 to 30000. The limit stays under nginx's 60-second wait for the API, so the API always answers before nginx gives up |
 
 4. Apply the migrations.
 
@@ -546,7 +546,7 @@ The call happens before the database transaction opens, so no database connectio
 | --- | --- |
 | `not_configured` | `LLM_API_KEY` is not set, or the provider rejects the key, model or URL (HTTP 400 to 404) |
 | `rate_limited` | The provider answered 429: the per-minute or daily free quota is used up |
-| `timeout` | No answer within `LLM_TIMEOUT_MS`, twice |
+| `timeout` | Skill identification for the save took longer than `LLM_TIMEOUT_MS` |
 | `unavailable` | A network failure or a 5xx reply, twice |
 | `invalid_output` | An answer that is not one list of known skills per title, twice |
 
@@ -691,7 +691,7 @@ The tests use Vitest and run against a real PostgreSQL server, not a mock. Each 
 | `assignee-skills.test.ts` | Each path of the skill rule, commit-time checking, two-connection races, and the refusal at other isolation levels |
 | `subtasks.test.ts` | Parent links three levels deep, a missing parent, a task as its own parent, a loop, deleting a subtree, the skill rule on a subtask, completing a task at every depth, reopening or adding a subtask under a Done task, each race in both orders, two subtasks changing at once, and the refusal at other isolation levels |
 | `config.test.ts` | Reading `DATABASE_URL`, `PORT` and the `LLM_` settings with their defaults, blank settings treated as not set, and the startup error when a setting is missing or invalid, which never shows the API key |
-| `llm-skills.test.ts` | The request sent to the LLM (titles as JSON data, skill descriptions, the brief's examples, a strict schema whose `enum` is the skills given), answers in title order, repeated skills removed, calls of at most 25 titles, the log line, every kind of invalid answer failing after one retry, no retry for HTTP 400 to 404 or 429, one retry for 5xx, network failures and timeouts, and no key in any error. It uses a fake `fetch`, so it never calls a real LLM. |
+| `llm-skills.test.ts` | The request sent to the LLM (titles as JSON data, skill descriptions, the brief's examples, a strict schema whose `enum` is the skills given), answers in title order, repeated skills removed, calls of at most 25 titles, the log line, every kind of invalid answer failing after one retry, no retry for HTTP 400 to 404 or 429, one retry for 5xx, network failures, one deadline shared by every call and retry of a save, and no key in any error. It uses a fake `fetch`, so it never calls a real LLM. |
 | `api/app.test.ts` | The health check, including a 503 within seconds when every connection is busy, a failed query returning `INTERNAL_ERROR` without its cause, and the error response for an unknown route, a path that is not valid percent-encoding, and each kind of unreadable request body |
 | `api/skills.test.ts` | Listing skills, one skill with its developers, a missing skill, and each kind of invalid id |
 | `api/tasks-create-read.test.ts` | Creating a task, each kind of invalid body, unknown skills, rollback, connection reuse after failures, and reading one task or all tasks |
@@ -783,7 +783,8 @@ Two more runs of `gemini-3.5-flash-lite` with `reasoning_effort` `minimal` score
 - **The configuration is checked at startup.** A missing `DATABASE_URL` or an invalid `PORT` stops the server with a message naming the variable, instead of failing on the first request. A missing `LLM_API_KEY` does not stop the server, because every feature except skill identification works without it.
 - **The LLM is called with `fetch`, not an SDK.** The call is one HTTPS `POST` in the OpenAI `/chat/completions` format, which Gemini and Groq both accept. Node's built-in `fetch` and `AbortSignal.timeout` cover the request and its time limit, and Zod checks the reply, so no package is added. Switching to Groq is a change of `LLM_BASE_URL`, `LLM_MODEL` and `LLM_API_KEY`.
 - **The LLM can answer only with skills that exist.** The request's JSON schema lists the skill names from the database in an `enum`, and Gemini restricts its output to the schema. The reply is still checked: anything that is not one result per title, each a list of those names, fails. The client never repairs or guesses an answer.
-- **Only failures that may pass are retried, once.** A timeout, a network failure, a 5xx reply or an invalid answer is tried once more after one second. A 429 is not retried: Gemini's free tier asks for about a minute's wait (measured), so an immediate retry would fail again. HTTP 400 to 404 mean a wrong key, model or URL, which a retry cannot fix.
+- **One deadline per save.** `LLM_TIMEOUT_MS` covers every call and retry for a save, not each call. With a limit per call, a save with 3 or more calls could take longer than nginx's 60-second wait: the browser would show an error while the API went on to save the tree, and a second Save would create a copy.
+- **Only failures that may pass are retried, once.** A network failure, a 5xx reply or an invalid answer is tried once more after one second, if the save's deadline has not passed. A timeout is not retried, because it means the deadline has passed. A 429 is not retried: Gemini's free tier asks for about a minute's wait (measured), so an immediate retry would fail again. HTTP 400 to 404 mean a wrong key, model or URL, which a retry cannot fix.
 - **The API container applies migrations when it starts.** Its command runs the migration runner, then replaces itself with the server (`exec`), so Docker's stop signal reaches Node and the server shuts down at once. The runner skips migrations already applied and takes an advisory lock, so a restart or a second container is safe. A separate migration container would add a service for no benefit at this size.
 - **The API image is built in two stages.** The first installs every dependency and compiles TypeScript. The second installs production dependencies only, copies the compiled JavaScript and the migrations, and runs as the unprivileged `node` user.
 - **The frontend calls the API on its own address.** Every request goes to a relative `/api` path. The Vite dev server forwards those paths to the backend, so the API needs no CORS headers and no backend address is built into the frontend's files.

@@ -11,7 +11,7 @@ describe("loadConfig", () => {
       LLM_API_KEY: undefined,
       LLM_MODEL: "gemini-3.5-flash-lite",
       LLM_BASE_URL: "https://generativelanguage.googleapis.com/v1beta/openai/",
-      LLM_TIMEOUT_MS: 10000,
+      LLM_TIMEOUT_MS: 20000,
     });
   });
 
@@ -37,7 +37,7 @@ describe("loadConfig", () => {
       LLM_API_KEY: undefined,
       LLM_MODEL: "gemini-3.5-flash-lite",
       LLM_BASE_URL: "https://generativelanguage.googleapis.com/v1beta/openai/",
-      LLM_TIMEOUT_MS: 10000,
+      LLM_TIMEOUT_MS: 20000,
     });
   });
 
@@ -45,7 +45,7 @@ describe("loadConfig", () => {
     ["LLM_BASE_URL", "not a url"],
     ["LLM_BASE_URL", "ftp://llm.example/"],
     ["LLM_TIMEOUT_MS", "999"],
-    ["LLM_TIMEOUT_MS", "60001"],
+    ["LLM_TIMEOUT_MS", "30001"],
     ["LLM_TIMEOUT_MS", "ten"],
   ])("refuses %s=%s", (name, value) => {
     expect(() => loadConfig({ DATABASE_URL, [name]: value })).toThrow(new RegExp(name));

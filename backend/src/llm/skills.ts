@@ -144,7 +144,7 @@ function failureForStatus(status: number): SkillIdentificationError {
 }
 
 function isRetryable(error: SkillIdentificationError): boolean {
-  return error.reason === "timeout" || error.reason === "unavailable" || error.reason === "invalid_output";
+  return error.reason === "unavailable" || error.reason === "invalid_output";
 }
 
 export function createClassifier(settings: LlmSettings, options: ClassifierOptions = {}): Classify {
@@ -153,7 +153,7 @@ export function createClassifier(settings: LlmSettings, options: ClassifierOptio
   const retryDelayMs = options.retryDelayMs ?? 1000;
   const url = new URL("chat/completions", settings.baseUrl);
 
-  async function attempt(titles: string[], skills: SkillOption[], apiKey: string): Promise<string[][]> {
+  async function attempt(titles: string[], skills: SkillOption[], apiKey: string, deadline: AbortSignal): Promise<string[][]> {
     let response: Response;
     let body: unknown;
     try {
@@ -161,7 +161,7 @@ export function createClassifier(settings: LlmSettings, options: ClassifierOptio
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
         body: JSON.stringify(requestBody(settings.model, titles, skills)),
-        signal: AbortSignal.timeout(settings.timeoutMs),
+        signal: deadline,
       });
       if (!response.ok) throw failureForStatus(response.status);
       body = await response.json();
@@ -169,27 +169,27 @@ export function createClassifier(settings: LlmSettings, options: ClassifierOptio
       if (error instanceof SkillIdentificationError) throw error;
       if (error instanceof SyntaxError) throw new SkillIdentificationError("invalid_output", "The LLM response is not JSON");
       if (error instanceof Error && error.name === "TimeoutError") {
-        throw new SkillIdentificationError("timeout", `The LLM did not answer within ${settings.timeoutMs} ms`);
+        throw new SkillIdentificationError("timeout", `Skill identification took longer than ${settings.timeoutMs} ms`);
       }
       throw new SkillIdentificationError("unavailable", "The LLM provider could not be reached");
     }
     return parseAnswer(body, titles.length, skills.map((skill) => skill.name));
   }
 
-  async function classifyChunk(titles: string[], skills: SkillOption[], apiKey: string): Promise<string[][]> {
+  async function classifyChunk(titles: string[], skills: SkillOption[], apiKey: string, deadline: AbortSignal): Promise<string[][]> {
     const started = performance.now();
     let attempts = 0;
     for (;;) {
       attempts += 1;
       try {
-        const result = await attempt(titles, skills, apiKey);
+        const result = await attempt(titles, skills, apiKey, deadline);
         log(`Skill identification: ${titles.length} titles, model ${settings.model}, ${attempts} attempts, ${Math.round(performance.now() - started)} ms, ok`);
         return result;
       } catch (error) {
         const failure = error as SkillIdentificationError;
         if (attempts < 2 && isRetryable(failure)) {
           await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
-          continue;
+          if (!deadline.aborted) continue;
         }
         log(
           `Skill identification: ${titles.length} titles, model ${settings.model}, ${attempts} attempts, ${Math.round(performance.now() - started)} ms, failed: ${failure.reason}: ${failure.message}`,
@@ -205,9 +205,10 @@ export function createClassifier(settings: LlmSettings, options: ClassifierOptio
     const apiKey = settings.apiKey;
     if (!apiKey) throw new SkillIdentificationError("not_configured", "LLM_API_KEY is not set");
 
+    const deadline = AbortSignal.timeout(settings.timeoutMs);
     const results: string[][] = [];
     for (let start = 0; start < titles.length; start += MAX_TITLES_PER_CALL) {
-      results.push(...(await classifyChunk(titles.slice(start, start + MAX_TITLES_PER_CALL), skills, apiKey)));
+      results.push(...(await classifyChunk(titles.slice(start, start + MAX_TITLES_PER_CALL), skills, apiKey, deadline)));
     }
     return results;
   };
