@@ -76,6 +76,15 @@ For development, run PostgreSQL in Docker and the API on your machine, so it res
 
    `DATABASE_URL` is the database the API and the migrations use. `PORT` is the port the API listens on, 3000 by default. If you changed `POSTGRES_PORT` in step 1, change the port in `DATABASE_URL` to match.
 
+   The `LLM_` settings are for skill identification:
+
+   | Variable | Default | Meaning |
+   | --- | --- | --- |
+   | `LLM_API_KEY` | not set | A Google Gemini API key. Create one for free at https://aistudio.google.com/apikey with a Google account; no card is needed. Keep it only in `.env`, which Git ignores. |
+   | `LLM_MODEL` | `gemini-3.5-flash-lite` | The model to ask |
+   | `LLM_BASE_URL` | `https://generativelanguage.googleapis.com/v1beta/openai/` | Any endpoint that speaks the OpenAI `/chat/completions` format with `json_schema` output, such as Groq's `https://api.groq.com/openai/v1` |
+   | `LLM_TIMEOUT_MS` | `10000` | How long one call may take, from 1000 to 60000 |
+
 4. Apply the migrations.
 
    ```bash
@@ -162,7 +171,8 @@ backend/
   src/db/migrateCli.ts      entry point for npm run migrate
   src/server.ts             entry point: reads the configuration, creates the pool, starts the API
   src/app.ts                createApp(pool): the Express app and its routes
-  src/config.ts             reads and checks DATABASE_URL and PORT
+  src/config.ts             reads and checks DATABASE_URL, PORT and the LLM_ settings
+  src/llm/skills.ts         createClassifier: asks the LLM which existing skills each title needs, and checks the answer
   src/errors.ts             the error format and the error handler
   src/http.ts               request parsing shared by routes, such as the id in the path
   src/types.ts              the shapes the API returns
@@ -211,6 +221,7 @@ erDiagram
 	skills {
 		serial id PK
 		varchar name UK
+		varchar description
 	}
 	tasks {
 		serial id PK
@@ -218,10 +229,10 @@ erDiagram
 		task_status status
 		integer assignee_id FK
 		integer parent_id FK
+		skill_source skill_source
 		timestamptz created_at
 		timestamptz updated_at
 	}
-		varchar description
 	developer_skills {
 		integer developer_id PK, FK
 		integer skill_id PK, FK
@@ -229,7 +240,6 @@ erDiagram
 	task_skills {
 		integer task_id PK, FK
 		integer skill_id PK, FK
-		skill_source skill_source
 	}
 ```
 
@@ -241,6 +251,8 @@ The tables map to the brief as follows:
 - A task has at most one assignee, `tasks.assignee_id`. A developer can be assigned many tasks.
 - `status` is the `task_status` enum, with the values `To-do`, `In Progress`, and `Done`. New tasks start as `To-do`.
 - A subtask is a row in `tasks` whose `parent_id` points to its parent task, so it has every property a task has: a title, a status, required skills, and an assignee. A task with no parent has `parent_id` NULL and is called a root task. Subtasks can have subtasks of their own, to any depth.
+- `skill_source` records where a task's required skills came from: `user` when the person creating the task chose them, `llm` when the backend identified them from the title. It defaults to `user`, so tasks created before migration `006` keep `user`.
+- A skill can have a `description`, at most 300 characters. Migration `006` describes Frontend and Backend. Skill identification sends the descriptions to the LLM so it knows what each skill means. A skill without a description is sent by name only.
 
 ### Constraints
 
@@ -251,8 +263,6 @@ The tables map to the brief as follows:
 - A subtask's id must be greater than its parent's id: `CHECK (parent_id < id)`. A task therefore cannot be its own parent, and the parent links cannot form a loop, because following them always reaches smaller ids and ends at a root task. Ids come from a sequence, so a parent is always numbered before the subtasks inserted after it.
 - Indexes on `developer_skills(skill_id)`, `task_skills(skill_id)`, `tasks(assignee_id)`, and `tasks(parent_id)` serve the reverse lookups. The composite primary keys serve lookups by developer and by task.
 
-- `skill_source` records where a task's required skills came from: `user` when the person creating the task chose them, `llm` when the backend identified them from the title. It defaults to `user`, so tasks created before migration `006` keep `user`.
-- A skill can have a `description`, at most 300 characters. Migration `006` describes Frontend and Backend. Skill identification sends the descriptions to the LLM so it knows what each skill means. A skill without a description is sent by name only.
 ### What happens on delete
 
 | Deleted row | Effect |
@@ -621,7 +631,8 @@ The tests use Vitest and run against a real PostgreSQL server, not a mock. Each 
 | `migrate.test.ts` | Order, rollback on failure, each refusal, two runners at once, and upgrading a database that has tasks from migration `004` to `005` and from `005` to `006` |
 | `assignee-skills.test.ts` | Each path of the skill rule, commit-time checking, two-connection races, and the refusal at other isolation levels |
 | `subtasks.test.ts` | Parent links three levels deep, a missing parent, a task as its own parent, a loop, deleting a subtree, the skill rule on a subtask, completing a task at every depth, reopening or adding a subtask under a Done task, each race in both orders, two subtasks changing at once, and the refusal at other isolation levels |
-| `config.test.ts` | Reading `DATABASE_URL` and `PORT`, and the startup error when they are missing or invalid |
+| `config.test.ts` | Reading `DATABASE_URL`, `PORT` and the `LLM_` settings with their defaults, blank settings treated as not set, and the startup error when a setting is missing or invalid, which never shows the API key |
+| `llm-skills.test.ts` | The request sent to the LLM (titles as JSON data, skill descriptions, the brief's examples, a strict schema whose `enum` is the skills given), answers in title order, repeated skills removed, calls of at most 25 titles, the log line, every kind of invalid answer failing after one retry, no retry for HTTP 400 to 404 or 429, one retry for 5xx, network failures and timeouts, and no key in any error. It uses a fake `fetch`, so it never calls a real LLM. |
 | `api/app.test.ts` | The health check, including a 503 within seconds when every connection is busy, a failed query returning `INTERNAL_ERROR` without its cause, and the error response for an unknown route, a path that is not valid percent-encoding, and each kind of unreadable request body |
 | `api/skills.test.ts` | Listing skills, one skill with its developers, a missing skill, and each kind of invalid id |
 | `api/tasks-create-read.test.ts` | Creating a task, each kind of invalid body, unknown skills, rollback, connection reuse after failures, and reading one task or all tasks |
@@ -678,7 +689,10 @@ The frontend's tests live in `frontend/tests`. Unit and component tests run with
 - **Unknown skills are found in the same statement that links them.** The insert into `task_skills` selects only skills that exist and returns their ids, so the API can name every missing id without a separate query. The foreign key still guarantees that no link to a missing skill is stored.
 - **The API checks the title before the database does.** Zod rejects a blank or too-long title with a message about the field, and the database check stays as the final guard. PostgreSQL's `[:space:]` includes U+0085, the next-line character, and JavaScript's `\s` does not. The title rule therefore adds U+0085 to its whitespace. Every title the database would reject as blank therefore fails in Zod first.
 - **The app receives its connection pool.** `createApp(pool)` does not create a pool itself, so each test file gives the app a pool for its own throwaway database, and only `server.ts` reads the real configuration.
-- **The configuration is checked at startup.** A missing `DATABASE_URL` or an invalid `PORT` stops the server with a message naming the variable, instead of failing on the first request.
+- **The configuration is checked at startup.** A missing `DATABASE_URL` or an invalid `PORT` stops the server with a message naming the variable, instead of failing on the first request. A missing `LLM_API_KEY` does not stop the server, because every feature except skill identification works without it.
+- **The LLM is called with `fetch`, not an SDK.** The call is one HTTPS `POST` in the OpenAI `/chat/completions` format, which Gemini and Groq both accept. Node's built-in `fetch` and `AbortSignal.timeout` cover the request and its time limit, and Zod checks the reply, so no package is added. Switching to Groq is a change of `LLM_BASE_URL`, `LLM_MODEL` and `LLM_API_KEY`.
+- **The LLM can answer only with skills that exist.** The request's JSON schema lists the skill names from the database in an `enum`, and Gemini restricts its output to the schema. The reply is still checked: anything that is not one result per title, each a list of those names, fails. The client never repairs or guesses an answer.
+- **Only failures that may pass are retried, once.** A timeout, a network failure, a 5xx reply or an invalid answer is tried once more after one second. A 429 is not retried: Gemini's free tier asks for about a minute's wait (measured), so an immediate retry would fail again. HTTP 400 to 404 mean a wrong key, model or URL, which a retry cannot fix.
 - **The API container applies migrations when it starts.** Its command runs the migration runner, then replaces itself with the server (`exec`), so Docker's stop signal reaches Node and the server shuts down at once. The runner skips migrations already applied and takes an advisory lock, so a restart or a second container is safe. A separate migration container would add a service for no benefit at this size.
 - **The API image is built in two stages.** The first installs every dependency and compiles TypeScript. The second installs production dependencies only, copies the compiled JavaScript and the migrations, and runs as the unprivileged `node` user.
 - **The frontend calls the API on its own address.** Every request goes to a relative `/api` path. The Vite dev server forwards those paths to the backend, so the API needs no CORS headers and no backend address is built into the frontend's files.
