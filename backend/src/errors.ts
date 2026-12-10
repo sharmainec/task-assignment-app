@@ -12,6 +12,7 @@ export type ErrorCode =
   | "SKILL_MISMATCH"
   | "SUBTASKS_NOT_DONE"
   | "PARENT_TASK_DONE"
+  | "SKILL_IDENTIFICATION_UNAVAILABLE"
   | "INTERNAL_ERROR";
 
 export class ApiError extends Error {

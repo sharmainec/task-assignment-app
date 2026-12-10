@@ -4,6 +4,8 @@ export type TaskStatus = (typeof TASK_STATUSES)[number];
 
 export type Skill = { id: number; name: string };
 
+export type SkillSource = "user" | "llm";
+
 export type DeveloperRef = { id: number; name: string };
 
 export type Developer = DeveloperRef & { skills: Skill[] };
@@ -21,6 +23,7 @@ export type Task = {
   skills: Skill[];
   assignee: DeveloperRef | null;
   parentId: number | null;
+  skillSource: SkillSource;
   createdAt: Date;
   updatedAt: Date;
 };

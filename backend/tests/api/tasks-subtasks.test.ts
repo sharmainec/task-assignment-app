@@ -6,6 +6,7 @@ import { createApp } from "../../src/app.js";
 import { migrate } from "../../src/db/migrate.js";
 import { createPool } from "../../src/db/pool.js";
 import { createTestDatabase, type TestDatabase } from "../helpers/testDatabase.js";
+import { findsNoSkills } from "../helpers/classifiers.js";
 
 type TreeNode = { id: number; title: string; parentId: number | null; subtasks: TreeNode[] };
 type DraftNode = { title: string; skillIds?: (number | undefined)[]; subtasks?: DraftNode[] };
@@ -69,7 +70,7 @@ beforeAll(async () => {
   await migrate(client);
   await client.end();
   pool = createPool(testDatabase.url);
-  app = createApp(pool);
+  app = createApp(pool, { classify: findsNoSkills });
   ids = await idsByName();
 }, 30_000);
 

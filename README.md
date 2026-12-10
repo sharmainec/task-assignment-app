@@ -139,7 +139,7 @@ npx playwright install chromium
 npm run test:e2e
 ```
 
-The first command downloads the browser once. The tests start their own API on port 3100 and their own frontend on port 5174, against a separate database named `taskapp_e2e`. They create that database from scratch, apply the migrations, and drop it at the end, so they never change the `taskapp` database. They read the database address from `backend/.env`, like the backend tests.
+The first command downloads the browser once. The tests start their own API on port 3100 and their own frontend on port 5174, against a separate database named `taskapp_e2e`. They create that database from scratch, apply the migrations, and drop it at the end, so they never change the `taskapp` database. The API they start asks a fake LLM on port 3101 (`tests/e2e/fakeLlm.ts`) that picks skills by keyword, so the tests never call a real LLM or use an API key. They read the database address from `backend/.env`, like the backend tests.
 
 ## System design
 
@@ -150,12 +150,14 @@ The frontend loads data through TanStack Query and changes it only through the A
 A request passes through three layers:
 
 1. `routes.ts` checks the path and body with Zod and returns `VALIDATION_ERROR` for anything invalid.
-2. `queries.ts` runs plain SQL with `pg`. Every write runs in one `READ COMMITTED` transaction.
+2. `queries.ts` runs plain SQL with `pg`. Every write runs in one `READ COMMITTED` transaction. Creating a task goes through `tasks/service.ts` first, which asks the LLM for the skills of any task saved without them, before the transaction opens.
 3. PostgreSQL stores the data and enforces every rule that must always hold: keys, constraints, the skill rule, and the subtask rule. Triggers check the skill rule when the transaction commits, and the subtask rule at each statement.
 
 The API does not repeat these rules in TypeScript. When the database refuses a write, the API turns the refusal into a stable error code, such as `SKILL_MISMATCH` or `SUBTASKS_NOT_DONE`.
 
 A subtask is a row in `tasks` with a `parent_id`. The API takes a whole tree in one `POST` and saves it in one transaction. `GET /api/tasks/:id` returns a task with its subtree, and `GET /api/tasks` returns every task flat, which the list page arranges into the tree.
+
+When a task or subtask is created without skills, the backend asks an LLM which of the skills in the database its title needs, and saves the answer as the task's required skills. The person creating the task does nothing extra. [Skills identified automatically](#skills-identified-automatically) describes the call and what happens when it fails.
 
 [The skill rule](#the-skill-rule) and [the subtask rule](#the-subtask-rule) explain the triggers and their locks. [API](#api) lists the endpoints and error codes. [Design decisions](#design-decisions) gives the reason for each choice.
 
@@ -178,7 +180,8 @@ backend/
   src/types.ts              the shapes the API returns
   src/skills/               routes.ts (HTTP) and queries.ts (SQL) for skills
   src/developers/           routes.ts (HTTP) and queries.ts (SQL) for developers
-  src/tasks/                routes.ts, queries.ts, and schemas.ts (the request bodies tasks accept)
+  src/tasks/                routes.ts, queries.ts, schemas.ts (the request bodies tasks accept), and service.ts
+                            (identifies missing skills, then saves the tree)
   src/db/transaction.ts     runs a function in a READ COMMITTED transaction
   src/db/pool.ts            creates the connection pool
   tests/                    Vitest tests that run against PostgreSQL
@@ -413,12 +416,13 @@ A task has this shape:
   "skills": [{ "id": 2, "name": "Backend" }, { "id": 1, "name": "Frontend" }],
   "assignee": null,
   "parentId": null,
+  "skillSource": "user",
   "createdAt": "2026-12-10T02:00:00.000Z",
   "updatedAt": "2026-12-10T02:00:00.000Z"
 }
 ```
 
-`status` is `To-do`, `In Progress` or `Done`. `assignee` is `null` or `{ "id", "name" }`. `parentId` is the parent task's id for a subtask, and `null` for a root task. `skills` is sorted by name. Times are UTC in ISO 8601.
+`status` is `To-do`, `In Progress` or `Done`. `assignee` is `null` or `{ "id", "name" }`. `parentId` is the parent task's id for a subtask, and `null` for a root task. `skillSource` is `user` when the person creating the task chose its skills, and `llm` when the backend identified them. `skills` is sorted by name. Times are UTC in ISO 8601.
 
 ```http
 POST /api/tasks
@@ -434,7 +438,7 @@ Location: /api/tasks/7
 The body accepts three fields:
 
 - `title` (required): whitespace at either end is removed. The rest must be 1 to 500 characters, must contain something other than whitespace, and must not contain a NUL character.
-- `skillIds` (optional): the ids of the skills the task requires. Leaving it out is the same as `[]`. A repeated id is stored once.
+- `skillIds` (optional): the ids of the skills the task requires. A repeated id is stored once. Leaving it out is the same as `[]`, and both mean "identify the skills for me": the backend asks the LLM. A task can't be saved as explicitly needing no skills, but the LLM may find that none apply.
 - `subtasks` (optional): a list of subtasks, each with the same three fields. Leaving it out is the same as `[]`.
 
 Any other field, including `assigneeId` and `status`, is rejected: every new task and subtask starts as an unassigned To-do task. A request saves the whole tree in one transaction. If any part is invalid, nothing is created.
@@ -469,7 +473,15 @@ Location: /api/tasks/7
   "createdAt": "2026-12-10T02:00:00.000Z",
   "updatedAt": "2026-12-10T02:00:00.000Z",
   "subtasks": [
-    { "id": 8, "title": "Design the form", "parentId": 7, "skills": [], "subtasks": [], "...": "the other task fields" },
+    {
+      "id": 8,
+      "title": "Design the form",
+      "parentId": 7,
+      "skills": [{ "id": 1, "name": "Frontend" }],
+      "skillSource": "llm",
+      "subtasks": [],
+      "...": "the other task fields"
+    },
     {
       "id": 9,
       "title": "Build the API",
@@ -482,7 +494,7 @@ Location: /api/tasks/7
 }
 ```
 
-An invalid field in a subtask is reported with its path, for example `subtasks.1.subtasks.0.title`. If a skill id does not exist anywhere in the tree, nothing is created and the response lists every missing id once:
+"Design the form" was sent without skills, so its skills came from the LLM. An invalid field in a subtask is reported with its path, for example `subtasks.1.subtasks.0.title`. If a skill id does not exist anywhere in the tree, nothing is created, the LLM is not asked, and the response lists every missing id once:
 
 ```json
 { "error": { "code": "UNKNOWN_SKILL", "message": "Skill 99 does not exist", "details": { "skillIds": [99] } } }
@@ -493,6 +505,32 @@ An invalid field in a subtask is reported with its path, for example `subtasks.1
 `GET /api/tasks` returns every task, root tasks and subtasks alike, as one flat list in creation order, without `subtasks`. A client builds the hierarchy from `parentId`.
 
 Subtasks can only be added when their tree is created. No endpoint adds a subtask to an existing task, moves a subtask, or deletes a task, because the brief does not ask for them.
+
+#### Skills identified automatically
+
+The backend finds every task in the request that has no skills, at any depth, and sends their titles to the LLM in one call (calls of at most 25 titles for larger trees). The answer can only name skills that exist in the database. Each task gets its own answer, and `skillSource` becomes `llm`. Tasks sent with skills keep them and are never sent to the LLM. Only titles are sent.
+
+The call happens before the database transaction opens, so no database connection waits on the LLM. If the call fails, nothing in the request is saved, and the response says why:
+
+```json
+{
+  "error": {
+    "code": "SKILL_IDENTIFICATION_UNAVAILABLE",
+    "message": "Too many requests to the skill service. Wait a minute and try again, or choose skills yourself.",
+    "details": { "reason": "rate_limited" }
+  }
+}
+```
+
+| `details.reason` | When |
+| --- | --- |
+| `not_configured` | `LLM_API_KEY` is not set, or the provider rejects the key, model or URL (HTTP 400 to 404) |
+| `rate_limited` | The provider answered 429: the per-minute or daily free quota is used up |
+| `timeout` | No answer within `LLM_TIMEOUT_MS`, twice |
+| `unavailable` | A network failure or a 5xx reply, twice |
+| `invalid_output` | An answer that is not one list of known skills per title, twice |
+
+The save is refused rather than stored without skills, because a task without skills can be assigned to anyone. Choosing skills always works, since it never needs the LLM.
 
 #### Assigning a task and changing its status
 
@@ -614,6 +652,7 @@ Clients should branch on `code`, which is stable. `message` is for people and ca
 | `SKILL_MISMATCH` | 422 | The developer lacks a skill the task requires. `details.missingSkills` lists the missing skills by name |
 | `SUBTASKS_NOT_DONE` | 422 | The task cannot be Done while some of its subtasks are not Done. `details.subtaskIds` lists them |
 | `PARENT_TASK_DONE` | 422 | The subtask cannot be reopened while its parent task is Done. `details.parentId` names the parent |
+| `SKILL_IDENTIFICATION_UNAVAILABLE` | 503 | A task was sent without skills and the LLM could not identify them. Nothing was saved. `details.reason` says why |
 | `INTERNAL_ERROR` | 500 | Anything unexpected. The server logs the cause; the response never includes it |
 
 ### Health check
@@ -636,6 +675,7 @@ The tests use Vitest and run against a real PostgreSQL server, not a mock. Each 
 | `api/app.test.ts` | The health check, including a 503 within seconds when every connection is busy, a failed query returning `INTERNAL_ERROR` without its cause, and the error response for an unknown route, a path that is not valid percent-encoding, and each kind of unreadable request body |
 | `api/skills.test.ts` | Listing skills, one skill with its developers, a missing skill, and each kind of invalid id |
 | `api/tasks-create-read.test.ts` | Creating a task, each kind of invalid body, unknown skills, rollback, connection reuse after failures, and reading one task or all tasks |
+| `api/tasks-skills.test.ts` | Chosen skills kept and never sent to the LLM, an unknown skill refused before the LLM is asked, identified skills saved with `skillSource` `llm`, one call for every task without skills in a mixed three-level tree with each answer on its own task, `skillIds` omitted or `[]`, a skill added later offered to the LLM, `skillSource` in both reads, the skill rule on identified skills, a 503 with nothing saved for each failure reason, an app with no classifier, an unexpected classifier error, and no connection held while the LLM answers (a one-connection pool still serves other requests). It uses a fake classifier, so it never calls a real LLM. |
 | `api/tasks-subtasks.test.ts` | Creating a tree three levels deep with skills on each task, the depth and size limits at and past each limit, invalid subtasks with their paths, an unknown skill deep in the tree rolling back everything, reading a tree and a subtree, the flat list with `parentId`, both new refusals, completing a tree from the bottom up, assigning a subtask by its own skills, and a subtask reopened by another connection while a request waits to complete its parent |
 | `api/tasks-update.test.ts` | Assigning, unassigning, refusing an unqualified or unknown developer, each status, both changes together, invalid bodies, a skill removed by another connection before the assignment commits, two assignments to one developer at once, and a database whose default isolation level is `REPEATABLE READ` |
 | `api/developers.test.ts` | Listing developers with their skills, one developer with their tasks, a missing developer, and an invalid id |
@@ -676,7 +716,10 @@ The frontend's tests live in `frontend/tests`. Unit and component tests run with
   The cost of Express is in its types: `req.body` is typed as `any`, so TypeScript would accept any use of it. Every route therefore parses the body with a Zod schema first and works only with the typed result.
 - **Strict TypeScript.** All backend code and tests are TypeScript (`.ts`). `tsconfig.json` turns on `strict` and adds stricter checks: `noUncheckedIndexedAccess` (an array or record lookup may be `undefined`), `exactOptionalPropertyTypes` (an optional property cannot be set to `undefined` by accident), `noImplicitReturns`, `noImplicitOverride`, `noFallthroughCasesInSwitch`, `noUnusedLocals`, `noUnusedParameters`, and `verbatimModuleSyntax` (type-only imports must say so). `npm run typecheck` checks the source and the tests, and `npm run build` compiles `src` only. The one JavaScript file is `eslint.config.js`: Node 22.12, the minimum this project supports, cannot load a TypeScript config without one more package.
 - **Linting.** `npm run lint` runs typescript-eslint's type-aware recommended rules. The rules against using `any` values are off in `tests/` only: Supertest types `response.body` as `any`, and the test's assertions are what check it, so a cast would only pretend. In `src` they stay on, and they pass, so every request body is parsed before use. Unused parameters that start with `_` are allowed, as in `tsconfig.json`, because Express needs an error handler to declare four parameters.
-- **Each resource has a `routes.ts` and a `queries.ts`.** `routes.ts` parses the request, calls a query and sends the response. `queries.ts` holds the SQL. There is no service layer between them, because a service would only pass calls through. A task service arrives in Part 5, when creating a task first asks the LLM for its skills.
+- **Each resource has a `routes.ts` and a `queries.ts`.** `routes.ts` parses the request, calls a query and sends the response. `queries.ts` holds the SQL. Most resources have no service layer, because a service would only pass calls through. Creating a task has one, `tasks/service.ts`, because it must call the LLM between reading the skills and opening the transaction.
+- **Skills are identified before the transaction opens.** An LLM call takes about a second. Inside the transaction it would hold a database connection for that time. With one call before the transaction, a failed call leaves nothing to roll back, and the transaction stays as short as before.
+- **One call for the whole tree.** A request can hold 100 tasks, and Gemini's free tier allows 15 requests a minute. One call per task would hit that limit on a single large save. One call per request also keeps a save to one LLM round trip.
+- **The app receives its classifier.** `createApp(pool, { classify })` takes the function that asks the LLM, as it takes the pool. `server.ts` passes the real one; the tests pass fakes, so `npm test` never calls a real LLM or uses quota. With no classifier, tasks without skills are refused as `not_configured`.
 - **Related rows come back as JSON from PostgreSQL.** Each list query nests a developer's skills, or a skill's developers, with `json_agg` in a subquery, so one request is one query, not one query per row. A developer or skill with nothing related gets `[]`.
 - **Every write runs in one transaction at `READ COMMITTED`.** `withTransaction` opens the transaction with the isolation level named explicitly, so a different default on the server cannot turn off the skill rule's checks. Creating a task inserts the task, its skills and its subtasks together, so a failure leaves nothing behind. The connection always goes back to the pool, and a connection whose rollback fails is closed instead of reused.
 - **The database decides the skill rule, and the API reports its decision.** The API does not check skills before it writes. A check in TypeScript would repeat the rule, and it could not see a change another transaction makes between that check and the commit. Instead the API maps the database's refusal (SQLSTATE `23514`, constraint `task_assignee_has_required_skills`) to `SKILL_MISMATCH`, with the missing skills read from the error's detail. A test removes Alice's skill from another connection while her assignment waits to commit, and the API still answers `SKILL_MISMATCH`.

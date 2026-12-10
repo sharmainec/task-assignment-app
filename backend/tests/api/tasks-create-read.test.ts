@@ -6,6 +6,7 @@ import { createApp } from "../../src/app.js";
 import { migrate } from "../../src/db/migrate.js";
 import { createPool } from "../../src/db/pool.js";
 import { createTestDatabase, type TestDatabase } from "../helpers/testDatabase.js";
+import { findsNoSkills } from "../helpers/classifiers.js";
 
 let testDatabase: TestDatabase;
 let pool: pg.Pool;
@@ -42,7 +43,7 @@ beforeAll(async () => {
   await migrate(client);
   await client.end();
   pool = createPool(testDatabase.url);
-  app = createApp(pool);
+  app = createApp(pool, { classify: findsNoSkills });
   ids = await idsByName();
 }, 30_000);
 
@@ -67,23 +68,27 @@ describe("POST /api/tasks", () => {
       skills: [skill("Backend"), skill("Frontend")],
       assignee: null,
       parentId: null,
+      skillSource: "user",
       createdAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/),
       updatedAt: task.createdAt,
       subtasks: [],
     });
-    const { rows } = await pool.query("SELECT title, status, assignee_id FROM tasks WHERE id = $1", [task.id]);
-    expect(rows).toEqual([{ title: "As a logged-in user, I want to update my profile", status: "To-do", assignee_id: null }]);
+    const { rows } = await pool.query("SELECT title, status, assignee_id, skill_source FROM tasks WHERE id = $1", [task.id]);
+    expect(rows).toEqual([
+      { title: "As a logged-in user, I want to update my profile", status: "To-do", assignee_id: null, skill_source: "user" },
+    ]);
     expect(await requiredSkillIds(task.id)).toEqual([ids["Frontend"]!, ids["Backend"]!].sort((a, b) => a - b));
   });
 
   it.each([
     ["omitted", {}],
     ["empty", { skillIds: [] }],
-  ])("creates a task with no required skills when skillIds is %s", async (_case, extra) => {
+  ])("treats skillIds %s as not chosen, and saves no skills when none are identified", async (_case, extra) => {
     const response = await request(app).post("/api/tasks").send({ title: "Write release notes", ...extra });
 
     expect(response.status).toBe(201);
     expect(response.body.skills).toEqual([]);
+    expect(response.body.skillSource).toBe("llm");
     expect(await requiredSkillIds(response.body.id)).toEqual([]);
   });
 

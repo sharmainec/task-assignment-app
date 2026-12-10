@@ -88,7 +88,7 @@ test("creates a task with nested subtasks in the form, stores the tree, and list
     status: "To-do",
     skills: ["Frontend"],
     subtasks: [
-      { title: "Design the form", status: "To-do", skills: [], subtasks: [] },
+      { title: "Design the form", status: "To-do", skills: ["Frontend"], subtasks: [] },
       {
         title: "Build the API",
         status: "To-do",

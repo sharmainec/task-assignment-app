@@ -21,3 +21,10 @@ export async function findSkill(db: pg.Pool, id: number): Promise<SkillDetail | 
   );
   return rows[0];
 }
+
+export async function listSkillDescriptions(db: pg.Pool): Promise<(Skill & { description: string | null })[]> {
+  const { rows } = await db.query<Skill & { description: string | null }>(
+    "SELECT id, name, description FROM skills ORDER BY name, id",
+  );
+  return rows;
+}
