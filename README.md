@@ -1,8 +1,8 @@
 # Task Assignment App
 
-A task assignment app built for the take-home test. Developers have skills, tasks require skills, and a task can only be assigned to a developer who has every skill it requires.
+A full-stack task management application with skill-based assignment and eligibility validation. Developers have skills, tasks require skills, and a task can only be assigned to a developer who has every skill it requires.
 
-The app is built one part at a time. Part 1, the PostgreSQL database, is complete. Part 2, the API, is complete: every endpoint the brief asks for works. Part 3, the React frontend, is complete: the task list shows every task with its skills, its status and assignee can be changed from the list, and the Create Task(s) page adds tasks with optional skills. Docker Compose runs the frontend, the API and the database together.
+The app is built one part at a time. Part 1, the PostgreSQL database, is complete. Part 2, the API, is complete: every endpoint the brief asks for works. Part 3, the React frontend, is complete: the task list shows every task with its skills, its status and assignee can be changed from the list, and the Create Task(s) page adds tasks with optional skills. Part 4, subtasks, is complete: a task can have subtasks nested to any depth up to 10 levels, each with the same properties as a task; a task can be Done only when all its subtasks are Done; and the Create Task(s) page builds the whole tree before one Save. Docker Compose runs the frontend, the API and the database together.
 
 ## Screenshots
 
@@ -32,6 +32,7 @@ On a phone, each task is a card, and subtask cards are indented.
 - [API](#api)
 - [Tests](#tests)
 - [Design decisions](#design-decisions)
+- [Assumptions](#assumptions)
 - [Dependencies](#dependencies)
 
 ## Run the app with Docker Compose
@@ -141,11 +142,13 @@ A request passes through three layers:
 
 1. `routes.ts` checks the path and body with Zod and returns `VALIDATION_ERROR` for anything invalid.
 2. `queries.ts` runs plain SQL with `pg`. Every write runs in one `READ COMMITTED` transaction.
-3. PostgreSQL stores the data and enforces every rule that must always hold: keys, constraints, and the skill rule. Triggers check the skill rule when the transaction commits.
+3. PostgreSQL stores the data and enforces every rule that must always hold: keys, constraints, the skill rule, and the subtask rule. Triggers check the skill rule when the transaction commits, and the subtask rule at each statement.
 
-The API does not repeat these rules in TypeScript. When the database refuses a write, the API turns the refusal into a stable error code, such as `SKILL_MISMATCH`.
+The API does not repeat these rules in TypeScript. When the database refuses a write, the API turns the refusal into a stable error code, such as `SKILL_MISMATCH` or `SUBTASKS_NOT_DONE`.
 
-[The skill rule](#the-skill-rule) explains the triggers and their locks. [API](#api) lists the endpoints and error codes. [Design decisions](#design-decisions) gives the reason for each choice.
+A subtask is a row in `tasks` with a `parent_id`. The API takes a whole tree in one `POST` and saves it in one transaction. `GET /api/tasks/:id` returns a task with its subtree, and `GET /api/tasks` returns every task flat, which the list page arranges into the tree.
+
+[The skill rule](#the-skill-rule) and [the subtask rule](#the-subtask-rule) explain the triggers and their locks. [API](#api) lists the endpoints and error codes. [Design decisions](#design-decisions) gives the reason for each choice.
 
 ## Project layout
 
@@ -640,6 +643,7 @@ The frontend's tests live in `frontend/tests`. Unit and component tests run with
 | `component/CreateTaskPage.test.tsx` | The wireframe's heading, boxes and buttons; adding nested subtasks with focus on each new title and the exact nested `POST` body; removing a subtask with its subtasks, the renumbering and where focus goes; checking every subtask's title; an API error on the subtask its path names, and one with no field; an unknown skill marked on the subtask that chose it; every subtask kept after a failed save; Add Subtask hidden at the 10th level; the skills offered, the exact `POST` body with and without skills, the title checks and where focus goes, one request for repeated submits, the API's validation and unknown skill errors, error details in an unexpected shape, an unreachable server, a failed skills load, and the one-time created message, announced through a region that was on the page before the save |
 | `e2e/task-list.spec.ts` | Tasks stored in PostgreSQL appear in the list and survive a reload, the empty state, no serious accessibility violations on desktop and on a phone, and the card layout at 320 and 375 pixels wide |
 | `e2e/task-updates.spec.ts` | Changes saved through the dropdowns survive a reload, only qualified developers are offered for a Frontend, a Backend and a Frontend and Backend task, a skill removed in SQL after the page loaded leads to a refusal and an updated list, and a keyboard-only status change keeps focus |
+| `e2e/subtasks.spec.ts` | A three-level tree built in the form is stored, read back as a tree, and listed under its parents after a reload; each subtask offers only developers with its own skills and keeps an assignment after a reload; Done is refused until every subtask is Done, a tree is completed from the bottom up, and a subtask of a Done task cannot be reopened until the parent is; a form five levels deep has no serious accessibility violations and fits at 1280 and 320 pixels |
 | `e2e/create-task.spec.ts` | A task created in the form is stored with its skills and listed after a reload, a task without skills, a blank title stopped in the browser, no serious accessibility violations on desktop and on a phone, no sideways scrolling at 320 pixels, and a keyboard-only journey that creates a task, assigns it and changes its status |
 
 ## Design decisions
@@ -677,6 +681,7 @@ The frontend's tests live in `frontend/tests`. Unit and component tests run with
 - **TanStack Query holds the data from the API, and no other store does.** Everything the pages share comes from the API, so a cache of API replies is the only shared state. Form fields stay in the component that shows them.
 - **The list offers only qualified developers, and the API still decides.** The frontend compares skill ids to build each task's assignee options. The current assignee always stays in the list, so the dropdown never shows a value it does not contain. A developer can lose a skill after the page loads. The API then refuses with `SKILL_MISMATCH`, the row says which skills are missing, and the page reloads the tasks and the developers.
 - **The list shows subtasks under their parents, in one table.** The API lists every task flat with its `parentId`, and the page puts each subtask right after its parent, indented one step per level. On a phone, each card is indented instead, up to three steps, so deep trees still fit at 320 pixels. Each subtask's title cell ends with the hidden text ", subtask of" and the parent's title, because indentation alone means nothing to a screen reader. Each subtask has its own status and assignee dropdowns, with the same rules as any task. A subtask whose parent is missing from the list is shown as a root task, so no task disappears.
+- **Done stays selectable on a task with unfinished subtasks.** The list could hide or disable Done, as it hides unqualified developers. A disabled option in a native dropdown cannot say why it is disabled, and screen readers announce it poorly. Instead, the API refuses, the dropdown returns to the saved status, and the row says "Finish its 2 unfinished subtasks first." The message names the next step, and the database decides either way.
 - **A change is shown as saved only after the API accepts it.** While a save runs, the dropdown shows the new value and ignores further changes, and a screen reader hears "Saving". The dropdown is marked `aria-disabled` rather than `disabled`, because a disabled element loses keyboard focus. When the API accepts the change, the row shows the task the API returned. When it refuses, the dropdown returns to the saved value and the reason appears under it.
 - **Screen reader messages go into regions that are already on the page.** Screen readers often stay silent when a live region appears with its text already inside. So each row keeps an empty status region and puts "Saving" into it, and the layout keeps one region for messages that outlive a page change. After a save, the create page writes "Task created" into the layout's region, then opens the task list. The layout clears the message after 7 seconds, so a screen reader user does not find it later.
 - **The create form is one recursive component.** `TaskDraftEditor` shows one task's fields and buttons, then renders itself for each subtask. The page keeps the whole tree in one piece of state, and pure functions in `taskDraft.ts` add, change and remove a draft by its key. Each draft gets a key from a counter when it is created, so React keeps each box's state when a sibling is removed. The counter is used instead of `crypto.randomUUID`, which browsers offer only on HTTPS and localhost, so the form also works when the app is opened by a LAN address.
@@ -693,6 +698,18 @@ The frontend's tests live in `frontend/tests`. Unit and component tests run with
 - **The end-to-end tests never share a server or a database with development.** They use their own ports and their own database, and Playwright refuses to reuse a server already running, so they cannot write into `taskapp`.
 - **Plain CSS with CSS Modules and design tokens.** Each component has a `.module.css` file whose class names Vite makes unique, and `tokens.css` holds the colours, spacing, type sizes and focus ring as CSS custom properties. Vite supports this with no extra package, and the app is small enough that a CSS framework would add more than it saves.
 - **The API sets `updated_at`, not the database.** Every `PATCH` sets `updated_at = now()`, the time its transaction started. A database trigger could do the same, but the API is the only writer, and keeping it in the `UPDATE` keeps the behaviour visible in one place.
+
+## Assumptions
+
+The brief leaves these points open. Each one is a choice this app makes, and the linked section gives the reason.
+
+- **A save creates one task and its subtasks.** The wireframe shows one top-level box, "New Task Component 1", and only Add Subtask buttons, so the Create Task(s) page builds one task with any number of subtasks. "Task(s)" refers to that task and its subtasks. Several separate top-level tasks need several saves.
+- **Subtasks are nested at most 10 levels deep, and one save creates at most 100 tasks.** The brief sets no limit. The limits keep one request small, and the form stops offering Add Subtask at either one. See [Tasks](#tasks).
+- **Done applies to direct subtasks, and so to every level below.** A task can be Done only when its direct subtasks are Done. Each of those can be Done only when its own subtasks are Done, so a Done task has no unfinished task anywhere below it. See [The subtask rule](#the-subtask-rule).
+- **A subtask of a Done task cannot be reopened.** The brief does not say what happens when a subtask is reopened after its parent is Done. The app refuses with `PARENT_TASK_DONE`, so Done keeps its meaning, and the user reopens the parent first. See [Design decisions](#design-decisions).
+- **Nothing changes a task the user did not change.** Completing the last subtask does not complete its parent, and nothing reopens a parent automatically.
+- **A new subtask starts as an unassigned To-do task, like any new task.** It is assigned and its status is changed from the task list, by its own required skills.
+- **Subtasks are added only when their tree is created.** The brief asks for subtasks on the creation page only, so no endpoint adds a subtask to an existing task, moves a subtask to another parent, or deletes a task. Deleting a task in the database deletes its subtasks.
 
 ## Dependencies
 
